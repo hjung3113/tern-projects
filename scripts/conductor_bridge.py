@@ -223,6 +223,18 @@ def routes_for(run):
     return root, exe, roles
 
 
+def worker_summary(run, worker):
+    row = dict(worker)
+    report = job_path(run["id"]).parent / (ident(worker["id"]) + ".md")
+    try:
+        if report.is_file() and not report.is_symlink():
+            stat = report.stat()
+            row.update(report_bytes=stat.st_size, report_time=stat.st_mtime)
+    except OSError:
+        pass
+    return row
+
+
 def snapshot(r):
     return dict(
         id=r["id"],
@@ -238,7 +250,7 @@ def snapshot(r):
         else " + ".join(r["steps"][r["stage"] + 1])
         if phase(r) == "approve"
         else "",
-        workers=latest(r),
+        workers=[worker_summary(r, w) for w in latest(r)],
         can_fix="fix" in r["config"][2],
         history=len(r["workers"]),
     )
@@ -385,10 +397,20 @@ class TernTerminal:
 def brief(run, w, marker):
     review = w["role"].startswith("review")
     guide = "review-change" if review else "implement-change"
-    skill = HOME / ".agents/skills" / guide / "SKILL.md"
+    root = Path(run["config"][0])
     context = [f"Role: {w['role']}", run["task"]]
-    if skill.is_file():
-        context.append(f"Consult local instructions from {skill} for this role.")
+    for relative in [Path("skills") / guide / "SKILL.md", Path("agents") / (w["role"] + ".md")]:
+        for base in (root, HOME / ".agents"):
+            file = base / relative
+            if file.is_file():
+                context.append(f"Consult {file} for local role guidance within the assigned scope.")
+                break
+    focus = {
+        "review-quality": "Check correctness, edge cases and test coverage. Cite affected code.",
+        "review-consistency": "Check interfaces, conventions and cross-module behavior. Cite affected code.",
+    }.get(w["role"])
+    if focus:
+        context.append(focus)
     if run["previous"]:
         context.append("Prior reports for this stage:")
         context.extend(str(path) for path in validated_reports(run, run["previous"]))

@@ -21,7 +21,10 @@ marker=task.strip().splitlines()[-1]
 assert str(pathlib.Path.cwd())==str(pathlib.Path.home()/"한글 project")
 role=task.splitlines()[0].split()[-1]
 mode=pathlib.Path.home().joinpath("mode").read_text()
-if mode=="slow":time.sleep(30)
+if role=="review-a":assert "agents/review-a.md" in task and "skills/review-change/SKILL.md" in task
+if mode=="slow":
+    report.write_text("Partial draft")
+    time.sleep(30)
 if mode=="fail":sys.exit(7)
 if mode=="invalid":marker="incomplete"
 if "Prior reports" in task: assert all(pathlib.Path(s).is_file() for s in task.splitlines() if s.endswith(".md"))
@@ -85,6 +88,10 @@ with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp)
     project = home / "한글 project"
     (project / ".review").mkdir(parents=True)
+    for file in ("agents/review-a.md", "skills/review-change/SKILL.md"):
+        target = home / ".agents" / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("Synthetic role")
     cfg = home / ".config/tern-projects"
     cfg.mkdir(parents=True)
     fake = home / "omp"
@@ -166,6 +173,11 @@ with tempfile.TemporaryDirectory() as tmp:
             break
         time.sleep(0.1)
     assert current()["workers"][0]["status"] == "running"
+    for _ in range(15):
+        if current()["workers"][0].get("report_bytes"):
+            break
+        time.sleep(0.1)
+    assert change("report", key)["body"] == "Partial draft"
     change("stop", key)
     finish(ps, False)
     assert current()["workers"][0]["status"] == "stopped"

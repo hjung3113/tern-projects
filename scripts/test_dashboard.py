@@ -79,6 +79,11 @@ tick(cx)
 assert(#state.agents==1 and state.agents[1].pane==5)
 local rendered=collect(board.view(state).main,{})
 assert(rendered:find("리뷰 승인") and rendered:find("00:01:01") and rendered:find("fixture"))
+row.workers[1].status="running"
+row.workers[1].report_bytes=80
+row.workers[1].report_time=os.time()
+assert(collect(board.view(state).main,{}):find("초안 80 B"))
+row.workers[1].status="done"
 click("report:"..rid..":2:"..wid)
 assert(state.report=="Verdict: DONE")
 click("dismiss")

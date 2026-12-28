@@ -39,11 +39,16 @@ local function act(r: any,w: any?): string
 end
 local function worker(r: any,w: any): any
 	local detail = w.verdict ~= "" and w.verdict or w.reason
+	if w.status=="running" then
+		detail=if w.report_time then string.format("초안 %d B · %d초 전 갱신",w.report_bytes,
+			math.max(0,os.time()-math.floor(w.report_time))) else "첫 보고서 대기 중"
+	end
 	local cells = {
 		label(w.role,"cd-strong cd-cell"), label(states[w.status] or w.status,"cd-status cd-"..w.status),
 		label(elapsed(w),"cd-clock"), label(detail,"cd-note cd-grow"),
 	}
 	if w.status=="running" or w.status=="queued" then
+		if w.report_time then table.insert(cells,btn("초안","report"..act(r,w))) end
 		table.insert(cells,btn("중단","stop"..act(r,w),"cd-danger"))
 	elseif w.status~="stopping" then
 		table.insert(cells,btn("보고서","report"..act(r,w)))
