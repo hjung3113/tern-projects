@@ -19,10 +19,16 @@ local rid=string.rep("a",24)
 local wid=string.rep("b",24)
 local row = {id=rid,cwd="/work",rev=2,step=1,count=2,task="fixture",kind="impl",history=1,
     phase="approve",next_step="review-a + review-b",workers={{id=wid,role="impl",status="done",start=1,["end"]=62,verdict="DONE"}}}
+local project, rooms, change = nil, {}, nil
 local cli={}
 function cli.conductor(q,cb)
     table.insert(calls,q)
-    if q.action=="board" then cb({runs={row}})
+    if q.action=="board" then cb({runs={row},project=project,teams=rooms})
+    elseif q.action=="team-options" then
+        assert(q.scope=="1-2" and q.version==rid and #q.aliases==2)
+        cb({repos=project.repos,items={{label="review",detail="parallel"}}})
+    elseif q.action=="team-create" then cb({batch={{id=rid,cwd="/work",tokens={wid}},{id=wid,cwd="/api",tokens={rid}}}})
+    elseif q.action=="team-action" then change=q; cb({})
     elseif q.action=="advance" then cb({id=rid,cwd="/work",tokens={wid,string.rep("e",24)}})
     elseif q.action=="report" then cb({body="Verdict: DONE"})
     elseif q.action=="options" then cb({cwd="/work",items={{label="impl",detail="impl > review"}}})
@@ -62,7 +68,7 @@ function cx:toast(level,title) table.insert(events,title) end
 function cx:pick(spec) return {next=function(_,cb) cb(spec.items[table.remove(choices,1)],nil,self) end} end
 function cx:prompt(spec) return {next=function(_,cb) cb("Task $(echo BAD)",nil,self) end} end
 function cx.layout:new_tab(opts,reveal)
-    assert(reveal.focus==false and opts.cwd=="/work")
+    assert(reveal.focus==false and (opts.cwd=="/work" or opts.cwd=="/api"))
     assert(not opts.command:find("BAD") and opts.command:match(" run %x+ %x+$"))
     table.insert(launches,opts)
     return #launches
@@ -99,13 +105,37 @@ assert(#launches==2 and events[1]=="Workflow changed")
 choices={1,2}
 click("start")
 assert(#launches==3)
+project={scope="1-2",version=rid,name="fixture",repos={
+    {alias="R1",cwd="/work",issue="",rules=true},{alias="R2",cwd="/api",issue="",rules=true}}}
+project.repos[1].needs={{name="API",alias="R2",issue=""},{name="server",alias="",issue="누락"}}
+rooms={{id=rid,rev=3,name="fixture",pending=1,issue="",members=project.repos,
+    messages={{id=wid,parent="",sender="R1",recipient="R2",subject="missing",body="need schema",worker="operator",ack=false,resolved=false}}}}
+state.scope=project.scope
+tick(cx)
+click("select:R1")
+assert(collect(board.view(state).main,{}):find("R2 미선택"))
+assert(collect(board.view(state).main,{}):find("server · 누락"))
+click("select:R2")
+choices={1,2}
+click("batch")
+assert(#launches==5 and launches[5].cwd=="/api")
+assert(collect(board.view(state).main,{}):find("need schema"))
+choices={2}
+click("team:reply:"..rid..":3:"..wid)
+assert(change.op=="reply" and change.sender=="R2" and change.parent==wid)
+choices={1,1,1,2}
+click("team:ask:"..rid..":3:")
+assert(change.to=="R2" and change.sender=="R1" and change.subject=="missing")
+project.repos[1].cwd="/workspace"
+tick(cx)
+assert(#state.agents==0)
 host.kind="remote"
 local n=#calls
 click("start")
 tick(cx)
 assert(#calls==n)
 board.unmount(state)
-print("Dashboard: render, active timer, local scope, task isolation, consent, parallel dispatch, stale actions passed")
+print("Dashboard: render, active timer, local scope, task isolation, consent, parallel dispatch, stale actions, batch and team messages passed")
 """
 )
 with tempfile.TemporaryDirectory() as d:

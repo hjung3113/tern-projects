@@ -2060,7 +2060,10 @@ action = function(s: any, act: string, value: string?)
 		local row = s.sel and s.rows[s.sel]
 		if row and row.kind == "project" then
 			local root = if s.view == "mine" then (row.ref.folders or {})[1] else row.ref.root
-			if root and act == "agent-board" then s.cx:open("tern-projects://board?open:" .. fmt.pct(root))
+			if root and act == "agent-board" and s.view == "mine" and row.ref.created_ms then
+				local identity = tostring(row.ref.id) .. "-" .. string.format("%.0f",row.ref.created_ms)
+				s.cx:open("tern-projects://board?project:" .. identity .. ":" .. fmt.pct(root))
+			elseif root and act == "agent-board" then s.cx:open("tern-projects://board?open:" .. fmt.pct(root))
 			elseif root then s.cx:open("tern-projects://layout?cwd=" .. fmt.pct(root)) end
 		end
 		return

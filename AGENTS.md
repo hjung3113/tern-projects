@@ -24,6 +24,7 @@ cargo clippy --frozen --manifest-path indexer/Cargo.toml --all-targets -- -D cli
 python3 scripts/check-luau.py                          # Requires luau-compile 0.745
 python3 scripts/test_dashboard.py                     # Window and dashboard boundary
 ENGINE_ROOT="$HOME/.agents" python3 scripts/test_conductor.py
+ENGINE_ROOT="$HOME/.agents" python3 scripts/test_team.py # Requires the release indexer
 ENGINE_ROOT="$HOME/.agents" LUAU_TESTS=1 unshare -Urn /usr/bin/python3 scripts/test_no_network.py
 python3 scripts/test_offline_wsl.py                   # WSL transport and local installation fixtures
 python3 scripts/test_i18n.py                           # Requires Luau CLI 0.745; catalog parity + locale adaptation
@@ -50,7 +51,7 @@ tern plugin reload                                   # Reload plugin in running 
 
 ## Repo layout
 
-The Conductor dashboard lives in `blocks/board.luau` and `lib/conductor.luau`. Keep engine integration in `scripts/conductor_bridge.py`, and user-only routing in WSL. See [the workflow contract](docs/conductor.md).
+The Conductor dashboard lives in `blocks/board.luau` and `lib/conductor.luau`. Keep engine integration in `scripts/conductor_bridge.py`, and user-only routing in WSL. Keep project membership and the local mailbox in `scripts/project_team.py`. See [the workflow contract](docs/conductor.md) and [multi-repo guide](docs/multi-repo.md).
 
 
 | Area | Responsibility |

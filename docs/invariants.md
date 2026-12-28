@@ -77,3 +77,7 @@ Keep remote sync, remote launches, remote mirrors and PR lookups disabled. Fail 
 ## Conductor
 
 Only local, focused board actions can request a workflow mutation. Confirm before dispatch. Keep task text off the shell command line, restrict worker commands to the configured OMP adapter and pin the approved routes. Protect runs with a single-writer lock, check the revision on every mutation and recheck prior reports before consuming them. Never signal an arbitrary PID from a state file. Keep private engine sources, local routes, reports and model configuration out of the repository.
+
+## Multi-repository runs
+
+Read saved Projects membership from the local library. Validate project identity, selected Git roots and participant mapping before dispatch or messaging. Treat optional dependency names as display hints only. Never add a checkout from a message or a manifest. Keep messages local to one batch. Acknowledging receipt does not resolve a request. Require a reply and resolution by the requesting side before advancing any member. Operator replies must remain distinguishable from worker replies. Follow-up workers do not replace the original verdict. Archive the whole batch only after all workers exit.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import dataclasses
 import fcntl
@@ -16,6 +17,10 @@ import signal
 import subprocess
 import sys
 import time
+
+# -I excludes the script directory. Load the installed sibling, never the project cwd.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import project_team as team  # noqa: E402
 
 HOME = Path.home()
 CONF = HOME / ".config/tern-projects"
@@ -127,11 +132,18 @@ def latest(run):
     return [run["workers"][k] for k in run["current"]]
 
 
+def visible(run):
+    rows = latest(run)
+    if run.get("assistant"):
+        rows.append(run["workers"][run["assistant"]])
+    return rows
+
+
 def phase(run):
     if run.get("closed"):
         return "closed"
     rows = latest(run)
-    if any(w["status"] in OPEN for w in rows):
+    if any(w["status"] in OPEN for w in visible(run)):
         return "active"
     if any(w["status"] != "done" for w in rows):
         return "blocked"
@@ -142,7 +154,7 @@ def phase(run):
 
 def recover(run):
     dirty = False
-    for w in latest(run):
+    for w in visible(run):
         state = w["status"]
         if state not in OPEN:
             continue
@@ -193,6 +205,7 @@ def validated_reports(run, keys):
 
 
 def enqueue(run, roles, replace=None):
+    run.pop("assistant", None)
     ids = []
     for role in roles:
         key = secrets.token_hex(12)
@@ -210,7 +223,9 @@ def enqueue(run, roles, replace=None):
 
 def ensure_free(cwd):
     for other in all_runs():
-        if other["cwd"] == cwd and phase(other) != "closed":
+        if phase(other) == "closed":
+            continue
+        if Path(cwd).is_relative_to(other["cwd"]) or Path(other["cwd"]).is_relative_to(cwd):
             raise ValueError("An open workflow already owns this folder. Close it first.")
 
 
@@ -250,10 +265,178 @@ def snapshot(r):
         else " + ".join(r["steps"][r["stage"] + 1])
         if phase(r) == "approve"
         else "",
-        workers=[worker_summary(r, w) for w in latest(r)],
-        can_fix="fix" in r["config"][2],
+        workers=[worker_summary(r, w) for w in visible(r)],
+        team=r.get("team", ""),
+        alias=r.get("alias", ""),
+        can_fix="fix" in r["config"][2] and (Path(r["cwd"]) / ".review/00-IMPL-RULES.md").is_file(),
         history=len(r["workers"]),
     )
+
+
+def options(q):
+    repos = team.selected(q["scope"], q["version"], q["aliases"])
+    choices = [request(dict(action="options", cwd=r["cwd"])) for r in repos]
+    items = [
+        item for item in choices[0]["items"] if item["label"] == "review" or all(r["rules"] for r in repos)
+    ]
+    return dict(repos=repos, items=items, config=choices[0]["config"])
+
+
+def create_team(q):
+    data = options(q)
+    require(
+        data["config"] == q["config"] and any(x["label"] == q["kind"] for x in data["items"]),
+        "Team configuration changed",
+    )
+    require(
+        len(data["repos"]) * len(plan(q["kind"], data["config"][2])[0]) <= 16,
+        "Select fewer repositories (16 tabs per dispatch)",
+    )
+    info = team.catalog(q["scope"])
+    room = dict(
+        id=secrets.token_hex(12),
+        scope=q["scope"],
+        name=info["name"],
+        members={},
+        messages=[],
+        rev=0,
+        closed=False,
+    )
+    jobs = []
+    try:
+        for repo in data["repos"]:
+            job = request(
+                dict(action="create", kind=q["kind"], task=q["task"], cwd=repo["cwd"], config=q["config"])
+            )
+            jobs.append(job)
+            r = load(job["id"])
+            r.update(team=room["id"], alias=repo["alias"])
+            room["members"][repo["alias"]] = dict(run=r["id"], cwd=r["cwd"])
+            commit(r)
+        team.valid(room)
+        team.save(room)
+    except Exception:
+        # No token is returned to the window until every reservation succeeds.
+        for job in jobs:
+            r = load(job["id"])
+            r["closed"] = True
+            commit(r)
+        raise
+    return dict(batch=jobs, team=room["id"])
+
+
+def board(q):
+    project = team.catalog(q["scope"]) if q.get("scope") else None
+    paths = {repo["cwd"] for repo in project["repos"]} if project else set()
+    rooms = {}
+    runs = []
+    for r in all_runs():
+        if r.get("closed"):
+            continue
+        row = snapshot(r)
+        if r.get("team"):
+            key = r["team"]
+            if key not in rooms:
+                try:
+                    room = team.read(key)
+                except (OSError, ValueError, KeyError, TypeError):
+                    if not project or r["cwd"] in paths:
+                        row.update(
+                            hold=True, issue="묶음 기록을 읽을 수 없습니다. 워커 중단 후 기록을 확인하세요."
+                        )
+                        runs.append(row)
+                    continue
+                if project and room["scope"] != project["scope"]:
+                    continue
+                rooms[key] = team.summary(room)
+            summary = rooms[key]
+            if summary["issue"] or summary["pending"]:
+                row["hold"] = True
+                if row["phase"] == "complete":
+                    row["phase"] = "waiting"
+        elif project and r["cwd"] not in paths:
+            continue
+        runs.append(row)
+    return dict(runs=runs, teams=list(rooms.values()), **({"project": project} if project else {}))
+
+
+def team_action(q):
+    room = team.read(q["team"])
+    require(room["rev"] == q["revision"], "Team changed. Refresh first")
+    if q["op"] == "archive":
+        runs = [load(v["run"]) for v in room["members"].values()]
+        for r in runs:
+            recover(r)
+            require(phase(r) != "active", "Stop or finish all workers first")
+        for r in runs:
+            r["closed"] = True
+            commit(r)
+        room["closed"] = True
+        team.save(room)
+        return {}
+    team.valid(room)
+    endpoint = room["members"][q["sender"]]
+    r = load(endpoint["run"])
+    team.member(room, r)
+    _, _, roles = routes_for(r)
+    if q["op"] == "assist":
+        recover(r)
+        require(phase(r) != "active" and not r.get("closed"), "A worker is already active")
+        require(len(r["workers"]) < 50, "Attempt limit reached")
+        message = team.entry(room, q["parent"])
+        require(message["recipient"] == r["alias"], "Wrong recipient")
+        thread = team.entry(room, message["parent"]) if message["parent"] else message
+        require(not thread["resolved"], "Thread already closed")
+        require(
+            message["parent"] or not any(m["parent"] == message["id"] for m in room["messages"]),
+            "Already answered",
+        )
+        key = secrets.token_hex(12)
+        role = plan("review", roles)[0][0]
+        r["workers"][key] = dict(
+            id=key,
+            role=role,
+            status="queued",
+            start=time.time(),
+            stage=r["stage"],
+            verdict="",
+            reason="",
+            discussion=message["id"],
+        )
+        r["assistant"] = key
+        commit(r)
+        return dict(id=r["id"], tokens=[key], cwd=r["cwd"])
+    return team.exchange(room, r["alias"], "operator", q)
+
+
+def mailbox():
+    parser = argparse.ArgumentParser(prog="team mail")
+    commands = parser.add_subparsers(dest="op", required=True)
+    commands.add_parser("inbox")
+    ask = commands.add_parser("ask")
+    ask.add_argument("to")
+    ask.add_argument("subject", choices=["question", "dependency", "missing"])
+    for cmd in ("reply", "ack", "resolve"):
+        commands.add_parser(cmd).add_argument("parent")
+    q = vars(parser.parse_args(sys.argv[2:]))
+    if q["op"] in ("ask", "reply"):
+        q["body"] = sys.stdin.read(1201)
+    with lock():
+        r = load(os.environ.get("TERN_TEAM_RUN", ""))
+        recover(r)
+        key = ident(os.environ.get("TERN_TEAM_WORKER", ""))
+        require(
+            not r.get("closed")
+            and key in [w["id"] for w in visible(r)]
+            and r["workers"][key]["status"] == "running",
+            "Worker is not active",
+        )
+        require(Path.cwd().is_relative_to(Path(r["cwd"])), "Wrong repository")
+        routes_for(r)
+        room = team.read(r["team"])
+        team.member(room, r)
+        print(json.dumps(team.exchange(room, r["alias"], key, q), ensure_ascii=False))
+    return 0
 
 
 def request(q):
@@ -266,8 +449,13 @@ def request(q):
         worker_services(root / "skills/orca-dispatch-recipes/scripts")
         return {"engine": launch_worker.__name__, "roles": list(roles), "reviews": plan("review", roles)[0]}
     if op == "board":
-        runs = [snapshot(r) for r in all_runs() if not r.get("closed")]
-        return {"runs": runs}
+        return board(q)
+    if op == "team-options":
+        return options(q)
+    if op == "team-create":
+        return create_team(q)
+    if op == "team-action":
+        return team_action(q)
     if op in ("options", "create"):
         raw = q["cwd"]
         require(
@@ -316,6 +504,14 @@ def request(q):
     recover(r)
     require(not r.get("closed") and r["rev"] == q["rev"], "Workflow changed. Refresh first")
     state = phase(r)
+    if r.get("team"):
+        require(op != "close", "Archive the team together")
+        if op in ("advance", "retry"):
+            room = team.read(r["team"])
+            team.valid(room)
+            team.member(room, r)
+            if op == "advance":
+                require(not team.open_requests(room), "Resolve cross-repository requests first")
     if op == "close":
         require(state != "active", "Stop outstanding work first")
         r["closed"] = True
@@ -326,13 +522,17 @@ def request(q):
         _, _, roles = routes_for(r)
         if state == "changes":
             require("fix" in roles and len(r["steps"]) < 8, "No fix route or round limit reached")
+            require(
+                (Path(r["cwd"]) / ".review/00-IMPL-RULES.md").is_file(),
+                "Prepare .review/00-IMPL-RULES.md first",
+            )
             r["steps"].extend(plan("fix", roles))
         validated_reports(r, r["current"])
         r["previous"] = list(r["current"])
         r["stage"] += 1
         return enqueue(r, r["steps"][r["stage"]])
     key = ident(q["worker"])
-    require(key in r["current"], "Worker was replaced")
+    require(key in [w["id"] for w in visible(r)], "Worker was replaced")
     w = r["workers"][key]
     if op == "report":
         if w.get("digest"):
@@ -348,7 +548,7 @@ def request(q):
         commit(r)
         return {}
     require(
-        op == "retry" and state == "blocked" and w["status"] not in OPEN | {"done"},
+        op == "retry" and key in r["current"] and state == "blocked" and w["status"] not in OPEN | {"done"},
         "Retry available after all workers stop",
     )
     require(len(r["workers"]) < 50, "Attempt limit reached")
@@ -359,7 +559,8 @@ def request(q):
 class TernTerminal:
     """Conductor terminal port for an already-open local Tern tab."""
 
-    def __init__(self, exe, identify):
+    def __init__(self, exe, identify, env):
+        self.env = env
         self.identify = identify
         self.exe = exe
         self.child = None
@@ -376,6 +577,7 @@ class TernTerminal:
         self.child = subprocess.Popen(
             [self.exe, *command.argv[1:], "--print", spec.prompt],
             cwd=spec.cwd,
+            env=self.env,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -396,6 +598,8 @@ class TernTerminal:
 
 def brief(run, w, marker):
     review = w["role"].startswith("review")
+    if not review:
+        require((Path(run["cwd"]) / ".review/00-IMPL-RULES.md").is_file(), "Missing implementation rules")
     guide = "review-change" if review else "implement-change"
     root = Path(run["config"][0])
     context = [f"Role: {w['role']}", run["task"]]
@@ -411,7 +615,20 @@ def brief(run, w, marker):
     }.get(w["role"])
     if focus:
         context.append(focus)
-    if run["previous"]:
+    if run.get("team"):
+        room = team.read(run["team"])
+        team.valid(room)
+        team.member(room, run)
+        context.append(team.instructions(room, run["alias"]))
+        if w.get("discussion"):
+            context = [
+                context[0],
+                context[-1],
+                "Read-only follow-up for message "
+                + w["discussion"]
+                + ". Inspect the inbox. Reply or verify the answer and resolve if supported. Do not perform the original task again. Report what remains open.",
+            ]
+    if run["previous"] and not w.get("discussion"):
         context.append("Prior reports for this stage:")
         context.extend(str(path) for path in validated_reports(run, run["previous"]))
     context.append(
@@ -419,7 +636,7 @@ def brief(run, w, marker):
     )
     if review:
         context.append(
-            "Read only except for your report. Start it with one Verdict line. "
+            "Read only except for your report and the assigned team mailbox. Start the report with one Verdict line. "
             "Choose PASS, PASS-WITH-NITS or CHANGES-REQUIRED."
         )
     else:
@@ -435,7 +652,7 @@ def run_worker(rid, key):
     ident(key)
     with lock():
         r = load(rid)
-        require(key in r["current"] and not r.get("closed"), "Invalid worker")
+        require(key in [w["id"] for w in visible(r)] and not r.get("closed"), "Invalid worker")
         w = r["workers"][key]
         require(w["status"] == "queued" and time.time() - w["start"] < 120, "Expired or consumed request")
         held = lease(r, w).open("a")
@@ -462,7 +679,10 @@ def run_worker(rid, key):
 
         scripts = root / "skills/orca-dispatch-recipes/scripts"
         services = worker_services(scripts)
-        terminal = TernTerminal(exe, services.process.identify)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TERN_TEAM_")}
+        if r.get("team"):
+            env.update(TERN_TEAM_CLI=str(Path(__file__).resolve()), TERN_TEAM_RUN=rid, TERN_TEAM_WORKER=key)
+        terminal = TernTerminal(exe, services.process.identify, env)
         services = dataclasses.replace(services, terminal=terminal)
         task, report = folder / (key + ".task"), folder / (key + ".md")
         marker = "TERN_DONE_" + key
@@ -541,6 +761,8 @@ def run_worker(rid, key):
 
 def main():
     os.umask(0o077)
+    if sys.argv[1:2] == ["mail"]:
+        return mailbox()
     if len(sys.argv) == 4 and sys.argv[1] == "run":
         return run_worker(*sys.argv[2:])
     require(len(sys.argv) == 1, "Invalid invocation")

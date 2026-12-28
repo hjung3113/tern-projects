@@ -1,6 +1,6 @@
 # Conductor 현황판
 
-Windows Tern에서 **Projects: Agent dashboard**를 실행합니다. Projects에서 프로젝트를 선택한 뒤 하단의 활동 아이콘을 눌러도 됩니다. 새 탭 상단에서 대상 폴더를 확인하세요. 현황판은 이 WSL 사용자로 연 모든 워크플로우를 표시합니다.
+Windows Tern에서 **Projects: Agent dashboard**를 실행합니다. Projects에서 프로젝트를 선택한 뒤 하단의 활동 아이콘을 눌러도 됩니다. 새 탭 상단에서 대상 폴더를 확인하세요. 저장한 프로젝트에서 열면 해당 프로젝트로 표시 범위를 좁힙니다. [여러 레포 선택과 워커 간 대화](multi-repo.md)를 참고하세요.
 
 ## 설치 후 최초 설정
 
@@ -20,7 +20,7 @@ python3 -I scripts/setup-conductor.py --model "$model"
 
 ## 사용 순서
 
-1. 대상 프로젝트 또는 작업용 Git worktree에서 현황판을 열고 **워크플로우 시작**을 누릅니다. impl, fix, review 중에서 선택하고 작업 내용을 입력합니다. 확인 후 첫 단계의 각 워커가 별도 WSL 탭에서 시작합니다.
+1. 대상 프로젝트 또는 작업용 Git worktree에서 현황판을 열고 **워크플로우 시작** 또는 **기본 레포 실행**을 누릅니다. impl, fix, review 중에서 선택하고 작업 내용을 입력합니다. 확인 후 첫 단계의 각 워커가 별도 WSL 탭에서 시작합니다.
 2. 구현·수정은 한 번에 한 워커만 실행합니다. 보고서와 완료 표식, 판정값을 확인한 뒤에만 **리뷰 승인**이 표시됩니다. 보고서 확인 후 승인하면 등록된 리뷰 역할들이 병렬로 실행됩니다. 각 리뷰어는 이전 단계 결과를 전달받습니다.
 3. 모든 리뷰어가 PASS 또는 PASS-WITH-NITS를 반환하면 검토 완료입니다. CHANGES-REQUIRED가 있으면 **수정 승인**으로 리뷰 보고서를 fix 워커에 전달합니다. 수정 후 다시 승인해야 재검토합니다. 최대 8단계, 실행 시도 50회로 제한합니다.
 4. BLOCKED, 비정상 종료, 완료 표식 누락, 잘못된 판정은 다음 단계 진행을 막습니다. **중단**은 대기 요청을 취소하거나 실행기가 직접 시작한 OMP 프로세스 그룹에 종료를 요청합니다. 진행 중인 형제 워커가 없을 때 실패한 워커만 **재시도**할 수 있습니다. 새 ID와 별도 보고서로 재시도합니다. 파일 변경은 되돌리지 않습니다.
@@ -43,6 +43,7 @@ cargo test --manifest-path indexer/Cargo.toml --frozen
 cargo build --manifest-path indexer/Cargo.toml --release --frozen
 python3 scripts/test_dashboard.py
 ENGINE_ROOT="$HOME/.agents" /usr/bin/python3 scripts/test_conductor.py
+ENGINE_ROOT="$HOME/.agents" /usr/bin/python3 scripts/test_team.py
 ENGINE_ROOT="$HOME/.agents" LUAU_TESTS=1 unshare -Urn /usr/bin/python3 scripts/test_no_network.py
 ```
 

@@ -36,9 +36,9 @@ def block_inet():
 
 if not __debug__:
     raise SystemExit("Run with assertions enabled")
-assert [line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:]] == ["lo"], (
-    "Run under unshare -Urn"
-)
+assert [line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:]] == [
+    "lo"
+], "Run under unshare -Urn"
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 root = Path(__file__).resolve().parents[1]
 binary = root / "indexer/target/release/tern-projects"
@@ -93,5 +93,6 @@ if os.getenv("LUAU_TESTS"):
         )
 if os.getenv("ENGINE_ROOT"):
     subprocess.run([sys.executable, "-I", root / "scripts/test_conductor.py"], check=True, timeout=90)
+    subprocess.run([sys.executable, "-I", root / "scripts/test_team.py"], check=True, timeout=120)
 else:
     print("Engine test skipped: set ENGINE_ROOT to an installed engine")
