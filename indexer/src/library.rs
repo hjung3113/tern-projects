@@ -61,22 +61,7 @@ pub enum Request {
         #[serde(default)]
         refresh: bool,
     },
-    Prs {
-        roots: Vec<String>,
-        #[serde(default)]
-        refresh: bool,
-    },
-    RemoteSync { host: String },
-    RemoteStatus,
-    RemoteForget { host: String },
-    RemoteFolders { host: String },
-    RemoteLaunch {
-        harness: String,
-        host: String,
-        path: String,
-        #[serde(default)]
-        custom_command: Option<String>,
-    },
+    LocalTools { action: String, cwd: Option<String> },
     LaunchPlan {
         harness: String,
         project_id: Option<String>,
@@ -162,11 +147,8 @@ pub fn remote_path(path: &str) -> Result<String> {
     }
     Ok(format!("/{}", parts.join("/")))
 }
-/// Normalized `ssh://host/path` identity for a project source folder.
-fn remote_folder_normalized(value: &str) -> Result<String> {
-    let (host, path) = remote_folder(value).context("Source folders: malformed remote folder")?;
-    crate::remote::validate_host(host).context("Source folders")?;
-    Ok(format!("{REMOTE_PREFIX}{host}{}", remote_path(path).context("Source folders")?))
+fn remote_folder_normalized(_value: &str) -> Result<String> {
+    anyhow::bail!("Remote folders are disabled in this build")
 }
 fn is_remote(value: &str) -> bool { value.starts_with(REMOTE_PREFIX) }
 fn remote_path_within(cwd: &str, folder: &str) -> bool {

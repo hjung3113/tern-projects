@@ -650,8 +650,7 @@ pub fn preview(db_path: &Path, home: &Path, uid: &str) -> Result<Value> {
         })
         .optional()?
         .context("Chat not found. Refresh the index and try again.")?;
-    let mirror_home = if host.is_empty() { None } else { Some(crate::remote::mirror(db_path, &host)?.join("home")) };
-    let home = mirror_home.as_deref().unwrap_or(home);
+    if !host.is_empty() { bail!("Remote transcripts are disabled"); }
     let (label, root) = match agent.as_str() {
         "omp" => ("OMP", home.join(".omp/agent/sessions")),
         "claude" => ("Claude Code", home.join(".claude/projects")),

@@ -72,7 +72,7 @@ function M.list(cx: any): {any}
 			tab = if tab then tab.id else nil,
 			tab_name = if tab then tab.name else nil,
 			title = title,
-			cwd = p.cwd or "",
+			cwd = if tern and tern.runtime and tern.runtime.os == "windows" then require("./wsl").linux(p.cwd) else p.cwd or "",
 			state = state or (if p.busy then "working" else "idle"),
 			command = command,
 			model = model,

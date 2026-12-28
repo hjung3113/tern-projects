@@ -33,8 +33,6 @@ local pending_cols: {[number]: number} = {}
 local cols_tries: {[number]: number} = {}
 local applied_by_panel: {[number]: number} = {}
 local last_cols: number? = nil
-local remote_cols: {[number]: number} = {}
-local remote_pending: {[number]: boolean} = {}
 local follow_soon: (any) -> ()
 
 -- Window-side state lives in its own file: the panel block (host VM) writes
@@ -122,36 +120,10 @@ local function current_host(cx: any): any?
 	return nil
 end
 
--- A remote panel reports its width into that host's plugin data, which the
--- local window VM cannot read. Ask the plugin's host half there for it.
-local function request_remote_cols(cx: any, host: any, pane: number)
-	if remote_pending[pane] then return end
-	local hosts = cx.hosts
-	if type(hosts) ~= "table" or type(hosts.send) ~= "function" then return end
-	local spec = if host.id ~= nil then host.id else host.name
-	if spec == nil then return end
-	remote_pending[pane] = true
-	local ok = pcall(function()
-		hosts:send(spec, { op = "sidebar-cols", pane = pane }, { timeout_ms = 2000 }):next(function(answer: any, err: any, fresh: any)
-			remote_pending[pane] = nil
-			if err or type(answer) ~= "table" then return end
-			local cols = answer.cols
-			if type(cols) ~= "number" or cols <= 0 then return end
-			cols = math.floor(cols + 0.5)
-			if remote_cols[pane] == cols then return end
-			remote_cols[pane] = cols
-			if fresh then follow_soon(fresh) end
-		end)
-	end)
-	if not ok then remote_pending[pane] = nil end
-end
 
 local function panel_cols(cx: any, pane: number, host: any?): number?
 	local h = host or current_host(cx)
-	if h and h.kind ~= nil and h.kind ~= "local" then
-		request_remote_cols(cx, h, pane)
-		return remote_cols[pane]
-	end
+	if h and h.kind ~= nil and h.kind ~= "local" then return nil end
 	if tern.plugin and tern.plugin.data and tern.fs and tern.fs.read then
 		local ok, text = pcall(tern.fs.read, tern.plugin.data .. "/sidebar-cols-" .. tostring(pane), 32)
 		if ok and type(text) == "string" then
@@ -229,16 +201,8 @@ local function host_label(cx: any): string
 	return i18n.t("sidebar.this_host", "this host")
 end
 
--- A panel block lives on the current host; remote hosts need tern-projects
--- installed there too (host half).
 local function host_panel_supported(cx: any): boolean
-	if host_is_local(cx) then return true end
-	local ok, types = pcall(function() return cx.session:block_types() end)
-	if not ok or type(types) ~= "table" then return true end
-	for _, t in types do
-		if type(t) == "table" and t.kind == KIND then return true end
-	end
-	return false
+	return host_is_local(cx)
 end
 
 local function first_leaf(tree: any, skip: number?): number?
@@ -367,8 +331,6 @@ local function drop_broken(cx: any)
 			for tab, p in known do if p == pane then known[tab] = nil end end
 			cols_by_panel[pane] = nil
 			applied_by_panel[pane] = nil
-			remote_cols[pane] = nil
-			remote_pending[pane] = nil
 		end
 		closing = false
 	end
@@ -459,8 +421,6 @@ local function close_panels(cx: any, list: {number})
 		pcall(function() cx.layout:close(pane) end)
 		cols_by_panel[pane] = nil
 		applied_by_panel[pane] = nil
-		remote_cols[pane] = nil
-		remote_pending[pane] = nil
 	end
 	closing = false
 end
@@ -645,16 +605,8 @@ end
 -- switching the shown panel's mode, and focus it. Used by window commands.
 local function show(cx: any, mode: string?, cwd: string?): number?
 	if not host_panel_supported(cx) then
-		if host_is_local(cx) then
-			cx:toast("error", i18n.t("sidebar.unavailable_title", "Projects sidebar unavailable"), i18n.t("sidebar.unavailable_body", "This tab cannot show a sidebar."))
-		else
-			local name = host_label(cx)
-			cx:toast(
-				"error",
-				i18n.t("sidebar.remote_unavailable_title", "Projects isn't available on {host}", { host = name }),
-				i18n.t("sidebar.remote_unavailable_body", "Run `tern plugin install github.com/thegeneralist01/tern-projects` in a pane on {host}, then try again.", { host = name })
-			)
-		end
+		cx:toast("error", i18n.t("sidebar.remote_unavailable_title", "Projects isn't available on {host}", { host = host_label(cx) }),
+			i18n.t("window.toast.switch_local_first", "Switch to the local host first."))
 		return nil
 	end
 	drop_broken(cx)

@@ -83,7 +83,7 @@ function editor.controls(d: any): {string}
 		if i > 1 then table.insert(out, "primary=" .. tostring(i)) end
 		table.insert(out, "remove-folder=" .. tostring(i))
 	end
-	table.insert(out, "add-folder"); table.insert(out, "add-remote-folder"); table.insert(out, "cancel"); table.insert(out, "save")
+	table.insert(out, "add-folder"); table.insert(out, "cancel"); table.insert(out, "save")
 	return out
 end
 
@@ -108,7 +108,6 @@ function editor.action(d: any, act: string, value: string?): string?
 		table.remove(d.folders, tonumber(value) or 0)
 		focus_valid(d)
 	elseif act == "add-folder" then return "browse"
-	elseif act == "add-remote-folder" then return "browse-remote"
 	elseif act == "save" then
 		d.attempted = true
 		if editor.valid(d) then return "save" end
@@ -230,7 +229,6 @@ function editor.view(d: any, busy: boolean): any
 	end
 	table.insert(body, ui.el("div", {class = "tp-row"}, {
 		c.button(i18n.t("editor.add_folder_btn", "Add folder…"), act("add-folder"), {icon = "plus", size = "sm", focused = f == "add-folder", disabled = busy}),
-		c.button(i18n.t("editor.add_remote_folder_btn", "Add remote folder…"), act("add-remote-folder"), {icon = "server", size = "sm", focused = f == "add-remote-folder", disabled = busy}),
 	}))
 	if d.error then table.insert(body, c.banner("editor-error", "error", "warn", d.error)) end
 	local save_label = if d.id then i18n.t("editor.save_changes", "Save changes") else i18n.t("editor.create_project", "Create project")

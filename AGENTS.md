@@ -19,8 +19,8 @@ Prerequisites: Tern, stable Rust, and the check tools listed below. Run commands
 
 ```sh
 ./scripts/build.sh                                    # Build release binary into bin/tern-projects
-cargo test --locked --manifest-path indexer/Cargo.toml # Backend unit and integration tests
-cargo clippy --locked --manifest-path indexer/Cargo.toml --all-targets -- -D clippy::correctness -D clippy::suspicious
+cargo test --frozen --manifest-path indexer/Cargo.toml # Backend unit and integration tests
+cargo clippy --frozen --manifest-path indexer/Cargo.toml --all-targets -- -D clippy::correctness -D clippy::suspicious
 python3 scripts/check-luau.py                          # Requires luau-compile 0.745
 python3 scripts/test_i18n.py                           # Requires Luau CLI 0.745; catalog parity + locale adaptation
 python3 scripts/test_chat_launch.py                    # Requires Luau CLI 0.745
@@ -34,7 +34,7 @@ python3 scripts/test-workspace-agents.py               # Lazy native Tern agent 
 actionlint                                           # Requires actionlint 1.7.12
 shellcheck scripts/*.sh                              # Requires ShellCheck 0.11.0
 tern plugin types .                                  # Regenerate tern.d.luau after Tern updates
-tern plugin link .                                   # Link plugin to local Tern instance
+bash scripts/install-wsl.sh                          # See docs/offline-wsl.md
 tern plugin reload                                   # Reload plugin in running Tern instance
 ```
 
@@ -54,8 +54,8 @@ tern plugin reload                                   # Reload plugin in running 
 | `lib/sidebar-view.luau` | Pure row helpers: live agent state/elapsed, PR chips and tones, host badges. |
 | `lib/live-agents.luau` | Window-only: publishes Tern agent state (working, needs input, unseen done/failed) to Projects panels. |
 | `blocks/panel.luau`, `styles.css` | Sidebar home (Working, Pinned, Projects, Recents with PR chips and host badges), optional Workspaces, Search, Settings (GitHub PRs, Remote hosts). |
-| `lib/backend.luau`, `lib/cli.luau` | Cargo builds, binary cache, request queue, CLI JSON, deletion/update coordination. |
-| `lib/updates.luau` | Host-only update checks, consent-gated installation, recovery. |
+| `lib/backend.luau`, `lib/cli.luau`, `lib/wsl.luau` | Windows to WSL argv, path conversion and JSON transport. |
+| `lib/updates.luau` | Local Tern executable lookup only. |
 | `lib/chat-launch.luau`, `lib/resume.luau` | Origin-targeted host tab/split launches and ACP resume command selection. |
 | `lib/follow-cwd.luau` | Window-only: per-tab last focused terminal/agent, pushes its folder to the tab's panels; `follow?` route for Refresh. |
 | `lib/workspaces.luau`, `lib/workspace-agents.luau`, `indexer/src/workspaces.rs` | Optional OVNFS view, lazy window agent bridge, guarded checkout operations. |
@@ -66,8 +66,8 @@ tern plugin reload                                   # Reload plugin in running 
 | `indexer/src/db.rs`, `indexer/src/library.rs`, `indexer/src/sessions.rs` | Disposable index, durable library, session projections/scopes/paging. |
 | `indexer/src/transcript.rs` | Read-only chat preview: parses OMP/Claude Code transcripts, condenses tool calls, fits Tern's update budget. |
 | `indexer/src/harnesses.rs`, `indexer/src/adapters/`, `indexer/src/delete*.rs` | Verified harness discovery/launch, session parsing, fail-closed source deletion. |
-| `indexer/src/prs.rs` | `gh` discovery and per-repo pull request state, cached in `<data>/prs-cache.json`. |
-| `indexer/src/remote.rs` | SSH/rsync mirror of remote chat stores, host-tagged indexing, remote resume wrapper. |
+| `indexer/src/local_tools.rs`, `lib/local-tools.luau` | Local layouts, worker records, skills and agent actions. |
+
 | `indexer/tests/` | Real-binary integration tests. |
 | `scripts/build.sh`, `scripts/check-luau.py`, `.github/workflows/ci.yml` | Release build, Luau compilation, CI checks. |
 | `scripts/test-workspaces.py`, `scripts/test-workspace-agents.py` | Optional-tab, workspace launch/safety, and lazy native-agent regressions. |
@@ -90,12 +90,12 @@ Subsystem invariants live in [docs/invariants.md](docs/invariants.md). Before ch
 |---|---|
 |Index and library databases, schemas, ignores|[Storage](docs/invariants.md#storage)|
 |OVNFS Workspaces view, agent bridge, apply/remove|[Workspace safety](docs/invariants.md#workspace-safety)|
-|Cargo build at plugin load, toolchain discovery|[Backend builds](docs/invariants.md#backend-builds)|
+|Offline installation|[Backend builds](docs/invariants.md#backend-builds)|
 |Update checks and installation|[Plugin updates](docs/invariants.md#plugin-updates)|
 |Chat and checkout deletion|[Deletion safety](docs/invariants.md#deletion-safety)|
 |Shortcuts, `tern-projects://` routes, New chat and Resume|[Keyboard shortcuts and chat launch](docs/invariants.md#keyboard-shortcuts-and-chat-launch)|
 |Read-only transcript drawer|[Chat preview](docs/invariants.md#chat-preview)|
 |Omnipresent sidebar, ⇧⌘B, live agent state|[Sidebar](docs/invariants.md#sidebar)|
 |`gh` PR state, cache, chips|[Pull requests](docs/invariants.md#pull-requests)|
-|SSH/rsync mirrors, host-tagged index, remote resume|[Remote chats](docs/invariants.md#remote-chats)|
+|No remote operations|[Remote chats](docs/invariants.md#remote-chats)|
 

@@ -19,8 +19,7 @@ mod harnesses;
 mod delete;
 mod transcript;
 mod workspaces;
-mod prs;
-mod remote;
+mod local_tools;
 
 use adapters::Adapter;
 use anyhow::{Context, Result};
@@ -149,20 +148,7 @@ fn run_index(db_path: &Path, home: &Path) {
         Box::new(adapters::agy::AgyAdapter::default()),
     ];
 
-    let mut homes = vec![(String::new(), home.to_owned(), None)];
-    match remote::hosts(db_path) {
-        Ok(hosts) => for host in hosts {
-            if host.synced_ms.is_some() {
-                match remote::mirror(db_path, &host.host) {
-                    Ok(dir) => homes.push((host.host, dir.join("home"), host.remote_home)),
-                    Err(e) => errors.push(json!({"error":e.to_string()})),
-                }
-            }
-        },
-        Err(e) => errors.push(json!({"error":e.to_string()})),
-    }
-    for (host, index_home, remote_home) in homes {
-    let home = index_home.as_path();
+    let host = String::new();
     for adapter in &mut adapters {
         let agent = adapter.agent();
 
@@ -196,38 +182,15 @@ fn run_index(db_path: &Path, home: &Path) {
 
                 match adapter.parse(home, cand) {
                     Ok(Some(mut parsed)) => {
-                        let (project_root, worktree_root, branch) = if host.is_empty() {
-                            let info = git::resolve(&parsed.cwd, &mut git_cache);
-                            (info.project_root, info.worktree_root, parsed.branch.clone().or(info.branch))
-                        } else {
-                            (parsed.cwd.clone(), parsed.cwd.clone(), parsed.branch.clone())
-                        };
+                        let info = git::resolve(&parsed.cwd, &mut git_cache);
+                        let (project_root, worktree_root, branch) =
+                            (info.project_root, info.worktree_root, parsed.branch.clone().or(info.branch));
 
                         // Set resume.cwd to the session cwd now that we know it.
                         parsed.resume.cwd = parsed.cwd.clone();
 
-                        if !host.is_empty() {
-                            let remote_home = remote_home.as_deref().context("missing remote HOME")?;
-                            if let Ok(relative) = Path::new(&parsed.id).strip_prefix(home) {
-                                parsed.id = format!("{}/{}", remote_home.trim_end_matches('/'), relative.to_string_lossy().replace('\\', "/"));
-                            }
-                            for arg in &mut parsed.resume.argv {
-                                if let Ok(relative) = Path::new(arg).strip_prefix(home) {
-                                    *arg = format!("{}/{}", remote_home.trim_end_matches('/'), relative.to_string_lossy().replace('\\', "/"));
-                                }
-                            }
-                            parsed.resume.kind = "remote";
-                            parsed.resume.command = text::shell_join(&parsed.resume.argv);
-                            parsed.resume.host = Some(host.clone());
-                            parsed.resume.ssh = Some(remote::ssh_command(
-                                &host,
-                                &format!("cd {} && {}", remote::quote(&parsed.cwd), parsed.resume.command),
-                                true,
-                            )?);
-                        }
                         let resume_json = serde_json::to_string(&parsed.resume)?;
-                        let uid = if host.is_empty() { format!("{}:{}", agent, parsed.id) }
-                            else { format!("{}:{}@{}", agent, parsed.id, host) };
+                        let uid = format!("{}:{}", agent, parsed.id);
 
                         db::upsert_session(&conn, &db::UpsertData {
                             uid: &uid,
@@ -295,7 +258,6 @@ fn run_index(db_path: &Path, home: &Path) {
         }
     }
 
-    }
     let ms = t0.elapsed().as_millis() as u64;
     println!(
         "{}",
@@ -374,7 +336,7 @@ fn run_library(db_path: &Path, home: &Path) -> Result<serde_json::Value> {
                         .collect();
                     anyhow::ensure!(
                         !local.is_empty(),
-                        "Project has no local folders; start this chat on a remote folder instead"
+                        "Project has no local folders"
                     );
                     if let Some(primary) = primary {
                         let wanted = library::resolved(&primary);
@@ -408,21 +370,7 @@ fn run_library(db_path: &Path, home: &Path) -> Result<serde_json::Value> {
         Request::SourceIgnores => Ok(json!({"ignored_sources": library::Library::open(db_path)?.ignored_sources()?})),
         Request::Transcript { uid } => transcript::preview(db_path, home, &uid),
         Request::Workspaces { request } => workspaces::dispatch(db_path, home, request),
-        Request::Prs { roots, refresh } => prs::list(db_path, home, &roots, refresh),
-        Request::RemoteSync { host } => remote::sync(db_path, &host),
-        Request::RemoteStatus => remote::status(db_path),
-        Request::RemoteForget { host } => remote::forget(db_path, &host),
-        Request::RemoteFolders { host } => remote::folders(db_path, &host),
-        Request::RemoteLaunch { harness, host, path, custom_command } => {
-            if harness == "terminal" {
-                harnesses::remote_terminal_launch(home, &host, &path)
-            } else if harness == "custom" {
-                let command = custom_command.as_deref().context("Custom command is missing")?;
-                harnesses::remote_custom_launch(home, command, &host, &path)
-            } else {
-                harnesses::remote_launch(home, &harness, &host, &path)
-            }
-        }
+        Request::LocalTools { action, cwd } => local_tools::read(home, &action, cwd.as_deref()),
     }
 }
 

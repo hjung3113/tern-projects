@@ -460,76 +460,6 @@ pub fn terminal_launch(_home: &Path, folders: &[String]) -> Result<Value> {
     }))
 }
 
-/// Fresh chat on a remote host: the ssh wrapper cds into the remote folder and
-/// starts the harness there. No local CLI discovery: the remote machine owns it.
-pub fn remote_launch(home: &Path, harness: &str, host: &str, path: &str) -> Result<Value> {
-    let binary = match harness {
-        "omp" => "omp",
-        "claude" => "claude",
-        "codex" => "codex",
-        "pi" => "pi",
-        "opencode" => "opencode",
-        "cursor" => "cursor-agent",
-        "agy" => "agy",
-        _ => bail!("Unknown harness: {harness}"),
-    };
-    crate::remote::validate_host(host)?;
-    let path = crate::library::remote_path(path)?;
-    let script = format!("cd {} && {binary}", crate::text::shell_join(std::slice::from_ref(&path)));
-    let command = crate::remote::ssh_command(host, &script, true)?;
-    let cwd = path_text(home)?.to_owned();
-    Ok(json!({
-        "cwd": cwd,
-        "command": command,
-        "argv": [],
-        "warnings": [],
-        "manual_commands": [],
-        "host": host,
-        "path": path
-    }))
-}
-
-/// Open an interactive shell on a remote host in the remote folder.
-pub fn remote_terminal_launch(home: &Path, host: &str, path: &str) -> Result<Value> {
-    crate::remote::validate_host(host)?;
-    let path = crate::library::remote_path(path)?;
-    let script = format!(
-        "cd {} && exec \"${{SHELL:-/bin/sh}}\" -l",
-        crate::text::shell_join(std::slice::from_ref(&path))
-    );
-    let command = crate::remote::ssh_command(host, &script, true)?;
-    let cwd = path_text(home)?.to_owned();
-    Ok(json!({
-        "cwd": cwd,
-        "command": command,
-        "argv": [],
-        "warnings": [],
-        "manual_commands": [],
-        "host": host,
-        "path": path
-    }))
-}
-
-/// Run a custom command on a remote host through the same ssh -t wrapper as a
-/// built-in remote launch.
-pub fn remote_custom_launch(home: &Path, command: &str, host: &str, path: &str) -> Result<Value> {
-    let command = custom_command_text(command)?;
-    crate::remote::validate_host(host)?;
-    let path = crate::library::remote_path(path)?;
-    let script = format!("cd {} && {command}", crate::text::shell_join(std::slice::from_ref(&path)));
-    let command = crate::remote::ssh_command(host, &script, true)?;
-    let cwd = path_text(home)?.to_owned();
-    Ok(json!({
-        "cwd": cwd,
-        "command": command,
-        "argv": [],
-        "warnings": [],
-        "manual_commands": [],
-        "host": host,
-        "path": path
-    }))
-}
-
 fn label(id: &str) -> &str {
     HARNESSES
         .iter()
@@ -1122,16 +1052,4 @@ SUBCOMMANDS
         assert_eq!(plan["warnings"], json!([]));
     }
 
-    #[test]
-    fn remote_custom_and_terminal_launches_wrap_ssh() {
-        let home = Path::new("/tmp");
-        let custom = remote_custom_launch(home, "omp-astra --profile work", "alice@build:2222", "/srv/app").unwrap();
-        let command = custom["command"].as_str().unwrap();
-        assert!(command.starts_with("ssh -t -p 2222 alice@build "), "{command}");
-        assert!(command.contains("cd /srv/app && omp-astra --profile work"), "{command}");
-        assert!(remote_custom_launch(home, "omp-astra\nwhoami", "alice@build", "/srv/app").is_err());
-        let terminal = remote_terminal_launch(home, "alice@build", "/srv/app").unwrap();
-        let command = terminal["command"].as_str().unwrap();
-        assert!(command.contains("cd /srv/app && exec \"${SHELL:-/bin/sh}\" -l"), "{command}");
-    }
 }

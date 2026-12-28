@@ -387,26 +387,15 @@ hooks.focus({pane = 1, tab = 1}, cx); run_soon(); run_settle()
 check(#ratios == 0, "visiting a tab with a stale panel width does not resize it")
 check(#moves == 0, "no move on the stale-width tab switch")
 
--- Remote host: the panel lives on the remote host, and its width comes from that host's host half.
+-- Offline edition must never contact or split panes on a remote host.
 current_host = {id = 1, name = "devbox", kind = "remote", sessions = {99}}
 block_types = {{kind = PANEL}}
 created, events, ratios, moves, sent_messages, toasts = {}, {}, {}, {}, {}, {}
 focused = 3
-sidebar.show(cx, "projects", "/remote")
-check(#created == 1 and created[1].tab == 3, "showing on a remote host creates a panel in its tab")
-local rp = created[1].pane
-check(tabs[1].root.split ~= nil and tabs[2].root.split ~= nil, "remote host panels do not touch local tabs")
-hooks.focus({pane = rp, tab = 3}, cx); run_soon(); run_settle()
-check(#sent_messages >= 1 and sent_messages[1].host == 1, "remote panel width is requested from the host half")
-check(not files["/test/sidebar-cols-" .. rp], "remote panel width is not read from a local file")
-check(tabs[3].root.split == "right" and tabs[3].root[1].pane == rp, "remote tab's panel is leftmost")
-
--- A remote host without the plugin host half gets an actionable message.
-block_types = {}
-created, toasts = {}, {}
-check(sidebar.show(cx, "projects", "/remote") == nil, "missing remote host half refuses to show")
-check(#created == 0, "no panel is created without the remote host half")
-check(#toasts == 1 and string.find(toasts[1].text, "isn't available on devbox", 1, true) ~= nil, "remote host toast explains how to install")
+check(sidebar.show(cx, "projects", "/remote") == nil, "remote host rejected even when the block exists")
+hooks.focus({pane = 3, tab = 3}, cx); run_soon(); run_settle()
+check(#created == 0 and #sent_messages == 0, "no remote panel or host RPC")
+check(#toasts == 1, "tell the user to switch hosts")
 -- Back on the local host with a settled panel in every tab.
 local function reset_local()
 	sidebar.hide(cx)

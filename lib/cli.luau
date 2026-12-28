@@ -3,12 +3,11 @@
 
 local backend = require("./backend")
 local i18n = require("./i18n")
-local updates = require("./updates")
 local cli = { status = backend.status, ensure = backend.ensure }
 
 -- Path to the index SQLite DB.
 function cli.db(): string
-	return tern.plugin.data .. "/index.sqlite"
+	return backend.db()
 end
 
 -- Spawn the binary with `args` prepended by `{bin, "--db", db}`.
@@ -16,17 +15,11 @@ end
 -- or cb(nil, errmsg) on non-zero exit, decode failure, timeout, or a spawn that
 -- never started. Active requests report exactly once; cancelled callers neither
 -- start queued processes nor receive late results.
-local function spawn(args: { string }, timeout_ms: number, stdin: string?, cb: (data: any?, err: string?) -> (), should_start: (() -> boolean)?, deleting: boolean?)
+local function spawn(args: { string }, timeout_ms: number, stdin: string?, cb: (data: any?, err: string?) -> (), should_start: (() -> boolean)?)
 	backend.ensure(function(b, buildErr)
 		if should_start and not should_start() then return end
 		if not b then cb(nil, buildErr); return end
-		local release_deletion: (() -> ())? = nil
-		if deleting then
-			local release, err = updates.begin_deletion()
-			if not release then cb(nil, err); return end
-			release_deletion = release
-		end
-		local argv: { string } = { b, "--db", cli.db() }
+		local argv = backend.argv(b)
 		for _, a in args do
 			table.insert(argv, a)
 		end
@@ -34,7 +27,6 @@ local function spawn(args: { string }, timeout_ms: number, stdin: string?, cb: (
 		local function finish(data: any?, err: string?)
 			if finished then return end
 			finished = true
-			if release_deletion then release_deletion(); release_deletion = nil end
 			if should_start and not should_start() then return end
 			cb(data, err)
 		end
@@ -78,10 +70,6 @@ function cli.request(payload: any, cb: (data: any?, err: string?) -> (), should_
 		["delete-preview"] = 120000,
 		delete = 180000,
 		workspaces = 180000,
-		prs = 90000,
-		["remote-sync"] = 600000,
-		["remote-status"] = 30000,
-		["remote-forget"] = 60000,
 	}
 	spawn({ "library" }, timeouts[payload.op] or 15000, encoded, function(data, err)
 		if payload.op == "delete" and err == "timed out" then
@@ -90,7 +78,7 @@ function cli.request(payload: any, cb: (data: any?, err: string?) -> (), should_
 			err = i18n.t("cli.timed_out", "Request timed out")
 		end
 		cb(data, err)
-	end, should_start, payload.op == "delete")
+	end, should_start)
 end
 
 -- Convenience timeout constants (ms).

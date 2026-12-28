@@ -213,6 +213,8 @@ tern = {
 
 local modules = {
     resume = {},
+    ["local-tools"] = {start = function() end},
+    wsl = {linux = function(path) return path end},
     updates = {
         get = function() return {status = "idle", current_version = "0.2.25", automatic = true, auto_install = false, install_blocked = false, command = "cmd"} end,
         subscribe = function() return function() end end,
@@ -498,7 +500,7 @@ check(nc_ref.title == "新建对话", "new-chat picker title switched to zh-Hans
 check(nc_ref.subtitle == "选择对话运行位置", "new-chat picker subtitle switched to zh-Hans")
 check(find_picker_item(nc_ref, "suggested").label == "当前目录" and find_picker_item(nc_ref, "suggested").group == "本地", "new-chat suggested item localized")
 check(find_picker_item(nc_ref, "local").label == "选择其他文件夹…", "new-chat local item localized")
-check(find_picker_item(nc_ref, "add-host").label == "添加远程主机…" and find_picker_item(nc_ref, "add-host").group == "远程主机", "new-chat add-host item localized")
+check(find_picker_item(nc_ref, "add-host") == nil, "no remote host item")
 check(find_picker_action(nc_ref, "close").label == "取消" and find_picker_action(nc_ref, "choose").label == "开始对话", "new-chat actions localized to zh-Hans")
 
 nc_ref.query.text = "demo"
@@ -543,15 +545,7 @@ active_locale = "en"
 modules.panel.view(s, cx)
 s.picker = nil
 modules.panel.event(s, {ev = "action", id = "main", act = "remote-forget", value = "devbox"}, cx)
-local rf_ref = s.confirm
-check(rf_ref ~= nil and rf_ref.kind == "remote-forget", "remote-forget confirm opened")
-rf_ref.focus = 2
-active_locale = "zh-Hans"
-modules.panel.view(s, cx)
-check(s.confirm == rf_ref and rf_ref.focus == 2, "remote-forget confirm identity and focus preserved")
-check(rf_ref.title == "遗忘远程主机 “devbox”？", "remote-forget confirm title localized")
-check(find_button_by_id(rf_ref.buttons, "cancel").label == "取消" and find_button_by_id(rf_ref.buttons, "forget-remote").label == "遗忘", "remote-forget buttons localized")
-
+check(s.confirm == nil, "remote operations cannot present a confirmation")
 active_locale = "en"
 modules.panel.view(s, cx)
 s.confirm = nil
@@ -624,85 +618,11 @@ check(s.workspaces.dialog.title == "新建工作区", "workspace dialog title lo
 check(find_button_by_id(s.workspaces.dialog.buttons, "cancel").label == "取消" and find_button_by_id(s.workspaces.dialog.buttons, "submit").label == "创建", "workspace dialog buttons localized")
 s.workspaces.dialog = nil
 
--- 8. Real lib/updates.luau stores structured message keys across locale switches & reload (simulated HTTP 503)
-local updates_kv = {}
-local saved_kv_api = tern.kv
-local saved_fs = tern.fs
-local saved_fetch = tern.fetch
-local saved_plugin = tern.plugin
-tern.kv = {get = function(k) return updates_kv[k] end, set = function(k, v) updates_kv[k] = v end}
-tern.plugin = {data = "/tmp/i18n-test", dir = "/tmp/i18n-plugin"}
-tern.fs = {
-    exists = function() return true end,
-    write = function() end,
-    list = function() return {} end,
-    read = function(path)
-        if path == "/tmp/i18n-plugin/plugin.toml" then
-            return 'schema = 1\nid = "tern-projects"\nversion = "0.2.26"\n'
-        end
-        return ""
-    end,
-}
-tern.fetch = function(_, _, cb) cb({status = 503, body = ""}) end
-
-local function load_updates()
+-- The offline plugin exposes no updater.
+local desktop = (function()
 __UPDATES__
-end
-
-active_locale = "zh-Hans"
-local u1 = load_updates()
-u1.start()
-u1.check()
-local s1_zh = u1.get()
-check(s1_zh.status == "error", "updates check 503 sets error status")
-check(string.find(s1_zh.message or "", "更新检查返回 HTTP 503。", 1, true) ~= nil, "updates 503 message in zh-Hans")
-check(string.find(s1_zh.message or "", "可手动执行", 1, true) ~= nil, "updates manual hint in zh-Hans")
-check(type(updates_kv["plugin-updates:v1"]) == "table" and type(updates_kv["plugin-updates:v1"].failure) == "table", "persisted failure is structured table")
-check(updates_kv["plugin-updates:v1"].failure.key == "updates.manual_hint", "persisted failure uses updates.manual_hint key")
-
-active_locale = "en"
-local s1_en = u1.get()
-check(string.find(s1_en.message or "", "Update check returned HTTP 503.", 1, true) ~= nil, "updates 503 re-renders in en without reload")
-check(string.find(s1_en.message or "", "Run manually:", 1, true) ~= nil, "updates manual hint re-renders in en without reload")
-
-local u2 = load_updates()
-u2.start()
-local s2_en = u2.get()
-check(s2_en.status == "error", "reloaded updates restores error status")
-check(string.find(s2_en.message or "", "Update check returned HTTP 503.", 1, true) ~= nil, "reloaded updates renders persisted 503 in en")
-check(string.find(s2_en.message or "", "Run manually:", 1, true) ~= nil, "reloaded updates renders manual hint in en")
-
-active_locale = "zh-Hans"
-local s2_zh = u2.get()
-check(string.find(s2_zh.message or "", "更新检查返回 HTTP 503。", 1, true) ~= nil, "reloaded updates switches back to zh-Hans")
-check(string.find(s2_zh.message or "", "可手动执行", 1, true) ~= nil, "reloaded updates manual hint switches back to zh-Hans")
-
--- Legacy string failure remains readable
-updates_kv["plugin-updates:v1"].failure = "Legacy error text"
-local u3 = load_updates()
-u3.start()
-check(u3.get().status == "error" and u3.get().message == "Legacy error text", "legacy string failure remains compatible")
-
-tern.kv = saved_kv_api
-tern.fs = saved_fs
-tern.fetch = saved_fetch
-tern.plugin = saved_plugin
-
--- panel.view() refreshes s.update_snapshot on locale switch
-local saved_get = modules.updates.get
-modules.updates.get = function()
-    return {status = "error", current_version = "0.2.26", automatic = true, auto_install = false, install_blocked = false, command = "cmd", message = fake_i18n.t("updates.check_http", {status = "503"})}
-end
-active_locale = "zh-Hans"
-modules.panel.view(s, cx)
-active_locale = "en"
-modules.panel.view(s, cx)
-check(s.update_snapshot.message == "Update check returned HTTP 503.", "panel.view refreshes update_snapshot in en")
-active_locale = "zh-Hans"
-modules.panel.view(s, cx)
-check(s.update_snapshot.message == "更新检查返回 HTTP 503。", "panel.view refreshes update_snapshot in zh-Hans")
-modules.updates.get = saved_get
-
+end)()
+check(desktop.check == nil and desktop.install == nil and desktop.start == nil, "no updater API")
 print("i18n runtime: " .. tostring(assertions) .. " assertions passed (no model or network)")
 '''
     names = ("i18n", "textfield", "fmt", "input", "ui", "picker", "project-editor", "chat-launch", "workspaces", "sidebar-view", "panel")

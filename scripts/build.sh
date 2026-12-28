@@ -5,7 +5,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 
 echo "Building tern-projects indexer..."
-cargo build --locked --release --manifest-path indexer/Cargo.toml
+cargo build --frozen --release --manifest-path indexer/Cargo.toml
 
 mkdir -p bin
 cp indexer/target/release/tern-projects bin/tern-projects

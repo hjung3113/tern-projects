@@ -9,7 +9,6 @@ local input = require("../lib/input")
 local editor = require("../lib/project-editor")
 local picker = require("../lib/picker")
 local c = require("../lib/ui")
-local updates = require("../lib/updates")
 local chat_launch = require("../lib/chat-launch")
 local workspaces = require("../lib/workspaces")
 local sv = require("../lib/sidebar-view")
@@ -38,11 +37,6 @@ local function live(s: any): boolean
 	if not s.alive then return false end
 	if pane_alive(s.cx.pane) then return true end
 	s.alive = false
-	if s.update_unsubscribe then
-		local unsubscribe = s.update_unsubscribe
-		s.update_unsubscribe = nil
-		unsubscribe()
-	end
 	cancel_flow(s)
 	return false
 end
@@ -216,7 +210,6 @@ local reload: (any) -> ()
 local action: (any, string, string?) -> ()
 local end_launch_wait: (any) -> ()
 local follow_preview: (any) -> ()
-local fetch_prs: (any, boolean?) -> ()
 
 -- Launch waiting: New chat reports a stage and a deadline instead of going quiet ------
 local LAUNCH_TIMEOUT = {["launch-plan"] = 15000, harnesses = 65000}
@@ -363,7 +356,6 @@ reload = function(s: any)
 				end
 			end
 			rebuild(s)
-			if s.mode == "projects" then fetch_prs(s, false) end
 			if s.search_edge and s.mode == "search" then
 				s.sel = s.order[if s.search_edge == "last" then #s.order else 1]
 				s.search_edge = nil
@@ -414,21 +406,6 @@ reload = function(s: any)
 end
 -- Live agents, pull requests and remote hosts -------------------------------------------
 
-local REMOTE_HOSTS_KEY = "remote-hosts:v1"
-
-local function configured_remote_hosts(): {string}
-	local ok, value = pcall(tern.kv.get, REMOTE_HOSTS_KEY)
-	if not ok or type(value) ~= "table" then return {} end
-	local out: {string} = {}
-	for _, h in value do
-		if type(h) == "string" and h ~= "" and not table.find(out, h) then table.insert(out, h) end
-	end
-	return out
-end
-local function save_remote_hosts(hosts: {string})
-	pcall(tern.kv.set, REMOTE_HOSTS_KEY, hosts)
-end
-
 -- Remote project folders are stored as `ssh://<host><absolute remote path>`.
 local function is_remote_folder(f: any): boolean
 	return type(f) == "string" and string.sub(f, 1, 6) == "ssh://"
@@ -443,82 +420,9 @@ local function remote_folder_label(f: string): string
 	if not host then return f end
 	return host .. " · " .. tostring(path)
 end
--- Same rules as the backend: no whitespace, control characters, '/', or leading '-'.
-local function valid_remote_host(h: any): boolean
-	if type(h) ~= "string" or h == "" or string.sub(h, 1, 1) == "-" or h == "." or h == ".." then return false end
-	if string.find(h, "[%s/%c]") then return false end
-	return true
-end
-local function valid_remote_path(path: any): boolean
-	if type(path) ~= "string" or string.sub(path, 1, 1) ~= "/" then return false end
-	if string.find(path, "[%c]") then return false end
-	return true
-end
 local function trim_text(text: any): string
 	local out = string.gsub(tostring(text or ""), "^%s+", "")
 	return string.gsub(out, "%s+$", "")
-end
-local function sync_typed_item(p: any, host: string, detail: string)
-	for i = #p.items, 1, -1 do if p.items[i].typed then table.remove(p.items, i) end end
-	host = trim_text(host)
-	if host == "" or not valid_remote_host(host) then picker.settle(p); return end
-	for _, it in p.items do if it.id == host then picker.settle(p); return end end
-	table.insert(p.items, {id = host, label = host, detail = detail, icon = "server", typed = true})
-	picker.settle(p)
-end
-local function sync_remote_path_item(p: any, text: string)
-	for i = #p.items, 1, -1 do if p.items[i].typed then table.remove(p.items, i) end end
-	local path = trim_text(text)
-	if not valid_remote_path(path) then picker.settle(p); return end
-	for _, it in p.items do if it.data and it.data.path == path then picker.settle(p); return end end
-	table.insert(p.items, {id = "typed:" .. path, label = path, detail = i18n.t("panel.remote.folder_on_host", "Remote folder on {host}", { host = tostring(p.data and p.data.host or "") }), icon = "server", typed = true, data = {path = path}})
-	picker.settle(p)
-end
-
--- Tailscale peers from `tailscale status --json` as SSH destinations.
-local function parse_tailscale_hosts(raw: string): {any}
-	local ok, data = pcall(tern.json.decode, raw)
-	if not ok or type(data) ~= "table" or type(data.Peer) ~= "table" then return {} end
-	local out = {}
-	for _, peer in pairs(data.Peer) do
-		if type(peer) == "table" then
-			local host = peer.DNSName
-			if type(host) == "string" then host = string.gsub(host, "%.$", "") end
-			if type(host) ~= "string" or host == "" then host = peer.HostName end
-			if type(host) == "string" and host ~= "" and valid_remote_host(host) then
-				local ip = type(peer.TailscaleIPs) == "table" and peer.TailscaleIPs[1] or nil
-				local detail = "Tailscale"
-				if peer.Online == true then detail ..= " · " .. i18n.t("panel.remote.tailscale_online", "online") elseif peer.Online == false then detail ..= " · " .. i18n.t("panel.remote.tailscale_offline", "offline") end
-				if type(ip) == "string" and ip ~= "" then detail ..= " · " .. ip end
-				table.insert(out, {id = host, label = if type(peer.HostName) == "string" and peer.HostName ~= "" then peer.HostName else host, detail = detail, icon = "server", data = {source = "tailscale", online = peer.Online, ip = ip}})
-			end
-		end
-	end
-	table.sort(out, function(a, b) return string.lower(a.label) < string.lower(b.label) end)
-	return out
-end
-local function tailscale_hosts(cb: (any) -> ())
-	local candidates = {"tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/usr/bin/tailscale"}
-	for dir in string.gmatch(tern.getenv("PATH") or "", "[^:]+") do
-		local p = string.gsub(dir, "/$", "") .. "/tailscale"
-		if not table.find(candidates, p) then table.insert(candidates, p) end
-	end
-	local function try(i: number)
-		if i > #candidates then cb(nil); return end
-		local bin = candidates[i]
-		if string.find(bin, "/", 1, true) then
-			local ok, exists = pcall(tern.fs.exists, bin)
-			if not ok or not exists then try(i + 1); return end
-		end
-		local ran = false
-		local started, err = pcall(tern.process.run, {bin, "status", "--json"}, {timeout_ms = 5000}, function(result)
-			ran = true
-			if result.status == 0 and type(result.stdout) == "string" and result.stdout ~= "" then cb(result.stdout)
-			else try(i + 1) end
-		end)
-		if not started and not ran then try(i + 1) end
-	end
-	try(1)
 end
 local function has_active_live(s: any): boolean
 	for _, row in s.live or {} do
@@ -526,150 +430,6 @@ local function has_active_live(s: any): boolean
 	end
 	return false
 end
-local function pr_roots(s: any): {string}
-	local seen: {[string]: boolean}, out: {string} = {}, {}
-	local function add(root: any)
-		if type(root) == "string" and root ~= "" and not seen[root] then seen[root] = true; table.insert(out, root) end
-	end
-	local limit = if s.view == "mine" then 24 else 8
-	for _, p in s.projects or {} do
-		if #out >= limit then break end
-		if s.view == "mine" then
-			for _, folder in p.folders or {} do if not is_remote_folder(folder) then add(folder) end end
-		elseif type(p.host) ~= "string" or p.host == "" then
-			add(p.root)
-		end
-	end
-	if #out < limit then add(s.ctx_cwd) end
-	return out
-end
-fetch_prs = function(s: any, force: boolean?)
-	local roots = pr_roots(s)
-	if #roots == 0 then return end
-	if s.prs_loading and not force then return end
-	s.prs_token = (s.prs_token or 0) + 1
-	local token = s.prs_token
-	s.prs_loading = true
-	cli.request({op = "prs", roots = roots, refresh = force == true}, function(data, err)
-		if s.prs_token == token then s.prs_loading = false end
-		if not live(s) or s.prs_token ~= token then return end
-		if err or type(data) ~= "table" then
-			s.prs_error = err or i18n.t("panel.prs.load_failed", "Could not load pull requests")
-			s.cx:render()
-			return
-		end
-		local map = {}
-		for _, repo in data.repos or {} do
-			if type(repo.root) == "string" then map[repo.root] = repo end
-		end
-		s.prs = map; s.prs_gh = data.gh; s.prs_message = data.message; s.prs_at = os.time(); s.prs_error = nil
-		if s.mode == "projects" then rebuild(s) end
-		s.cx:render()
-	end)
-end
-local function fetch_remote_status(s: any)
-	cli.request({op = "remote-status"}, function(data, err)
-		if not live(s) then return end
-		if err or type(data) ~= "table" then
-			s.remote_status = {hosts = {}, error = err or i18n.t("panel.remote.status_unavailable", "Remote hosts unavailable")}
-		else
-			s.remote_status = data
-		end
-		s.cx:render()
-	end)
-end
--- Sync the configured hosts (or just `only`), reindex mirrors when anything changed.
-local function sync_remotes(s: any, only: string?)
-	if s.remote_syncing then return end
-	local hosts = if only then {only} else configured_remote_hosts()
-	if #hosts == 0 then return end
-	s.remote_syncing = true
-	local pending, any_ok = #hosts, false
-	local errors: {string} = {}
-	local function finish()
-		s.remote_syncing = false
-		if not live(s) then return end
-		local function done()
-			if not live(s) then return end
-			reload(s)
-			fetch_remote_status(s)
-		end
-		if any_ok then
-			cli.run({"index"}, cli.TIMEOUT_INDEX, function(_, err)
-				if not live(s) then return end
-				s.remote_error = if err then fmt.error(err) else nil
-				done()
-			end)
-		else
-			s.remote_error = if #errors > 0 then table.concat(errors, "; ") else nil
-			done()
-		end
-	end
-	for _, host in hosts do
-		cli.request({op = "remote-sync", host = host}, function(_, err)
-			if err then
-				if #errors < 3 then table.insert(errors, fmt.error(err)) end
-			else
-				any_ok = true
-			end
-			pending -= 1
-			if pending == 0 then finish() end
-		end, function() return live(s) end)
-	end
-end
--- Glob match for Include patterns: * matches any run, ? one character.
-local function glob_match(name: string, pattern: string): boolean
-	local esc = string.gsub(pattern, "([%^%$%(%)%%%.%[%]%+%-])", "%%%1")
-	esc = string.gsub(esc, "%*", ".*")
-	esc = string.gsub(esc, "%?", ".")
-	return string.match(name, "^" .. esc .. "$") ~= nil
-end
-local function ssh_config_hosts(): {string}
-	local out: {string} = {}
-	local seen: {[string]: boolean} = {}
-	local home = tern.getenv("HOME") or ""
-	if home == "" then return out end
-	local function visit(path: string, depth: number)
-		if depth > 4 or seen[path] then return end
-		seen[path] = true
-		local ok, text = pcall(tern.fs.read, path)
-		if not ok or type(text) ~= "string" then return end
-		local dir = string.match(path, "^(.*)[/\\][^/\\]*$") or home
-		for line in string.gmatch(text, "[^\r\n]+") do
-			local inc = string.match(line, "^%s*[Ii]nclude%s+(.+)$")
-			if inc then
-				for pattern in string.gmatch(inc, "%S+") do
-					local p = string.gsub(pattern, "^~", home)
-					if p:sub(1, 1) ~= "/" then p = dir .. "/" .. p end
-					local d, pat = string.match(p, "^(.*)[/\\]([^/\\]*)$")
-					if d and pat and string.find(pat, "[%*%?]") then
-						local listed, names = pcall(tern.fs.list, d)
-						if listed and type(names) == "table" then
-							for _, name in names do
-								if glob_match(name, pat) then visit(d .. "/" .. name, depth + 1) end
-							end
-						end
-					else
-						visit(p, depth + 1)
-					end
-				end
-			end
-			local host = string.match(line, "^%s*[Hh]ost%s+(.+)$")
-			if host then
-				for token in string.gmatch(host, "%S+") do
-					if not string.find(token, "[%*%?!]") and token:sub(1, 1) ~= "#" and not table.find(out, token) then
-						table.insert(out, token)
-					end
-				end
-			end
-		end
-	end
-	visit(home .. "/.ssh/config", 0)
-	return out
-end
-local open_remote_picker: (any, (() -> ())?) -> ()
-local open_remote_folder_host_picker: (any, boolean?, string?) -> ()
-local open_remote_folder_path_picker: (any, string, boolean?, string?) -> ()
 local open_new_chat_picker: (any, boolean, string?) -> ()
 local function refresh(s: any, automatic: boolean?)
 	-- The window answers with the followed shell's folder (see lib/follow-cwd).
@@ -678,11 +438,6 @@ local function refresh(s: any, automatic: boolean?)
 	if not automatic then workspaces.detect(s) end
 	reload(s)
 	if s.mode == "workspaces" then return end
-	if not automatic then
-		fetch_prs(s, true)
-		sync_remotes(s)
-		if s.mode == "settings" then fetch_remote_status(s) end
-	end
 	if s.indexing or not live(s) then return end
 	s.indexing = true
 	cli.run({"index"}, cli.TIMEOUT_INDEX, function(_, err)
@@ -693,6 +448,7 @@ local function refresh(s: any, automatic: boolean?)
 end
 -- Open dialogs, menus and the Recents page stay; only lists scoped to the folder reload.
 local function follow_cwd(s: any, cwd: any): boolean
+	if tern.runtime.os == "windows" then cwd = require("../lib/wsl").linux(cwd) end
 	if type(cwd) ~= "string" or cwd == "" or cwd == s.ctx_cwd then return false end
 	s.ctx_cwd = cwd
 	if s.mode == "projects" and s.recent_filter == "folder" then
@@ -734,6 +490,7 @@ local function chat_placement(kind: string): ChatPlacement
 end
 local function open_chat(s: any, cwd: string, command: string, resuming: boolean)
 	if not live(s) then return end
+	if tern.runtime.os == "windows" then cwd = require("../lib/wsl").windows(cwd) end
 	if cwd == "" or string.find(cwd, "[%z\r\n]") or string.find(command, "[%z\r\n]") then
 		toast(s, "error", i18n.t("window.toast.invalid_launch", "Invalid chat launch"), i18n.t("panel.launch.invalid_body", "The working directory or command is missing or invalid."))
 		return
@@ -792,22 +549,8 @@ end
 local function resume(s: any, chat: any)
 	local r = chat.resume
 	if not r then return end
-	if r.kind == "remote" then
-		-- Resume on the remote machine through the local shell: the ssh wrapper
-		-- cds on the remote host and runs its own resume command.
-		if type(r.ssh) == "string" and r.ssh ~= "" then
-			local home = tern.getenv("HOME") or ""
-			open_chat(s, home, r.ssh, false)
-			acknowledge_chat(s, chat)
-		else
-			toast(s, "error", i18n.t("panel.resume.remote_failed", "Couldn't resume remote chat"), i18n.t("panel.resume.remote_missing", "The host or resume command is missing."))
-		end
-	elseif r.kind == "spawn" then
-		(tern :: any).process.run(r.argv or {}, {timeout_ms = 10000}, function(result: any)
-			if not live(s) then return end
-			if result.status ~= 0 then toast(s, "error", i18n.t("panel.resume.failed", "Couldn't resume chat"), if result.stderr ~= "" then result.stderr else result.stdout)
-			else acknowledge_chat(s, chat) end
-		end)
+	if r.kind == "remote" or r.kind == "spawn" then
+		toast(s, "error", "Offline WSL", "Only local terminal sessions can be resumed.")
 	elseif r.command and r.command ~= "" then
 		open_chat(s, chat.cwd or "", resume_command(s, chat) or r.command, true)
 		acknowledge_chat(s, chat)
@@ -1101,10 +844,6 @@ local function editor_intent(s: any, intent: string?, value: string?)
 	if not d or not intent then return end
 	if intent == "focus" then focus_editor_field(s); return end
 	if intent == "cancel" then s.editor = nil; s.tokens.prefill = (s.tokens.prefill or 0) + 1; s.cx:frame({{"focus", NULL}}); return end
-	if intent == "browse-remote" then
-		open_remote_folder_host_picker(s)
-		return
-	end
 	if intent == "browse" then
 		-- Start beside the primary local folder: related folders usually share its parent.
 		local start = nil
@@ -1161,74 +900,6 @@ local function open_picker(s: any, spec: any)
 	s.picker = picker.new(spec)
 	s.cx:frame({{"focus", NULL}})
 end
-open_remote_picker = function(s: any, on_added: (() -> ())?)
-	local configured = configured_remote_hosts()
-	local known: {[string]: boolean} = {}
-	local items = {}
-	for _, host in ssh_config_hosts() do
-		if not table.find(configured, host) and not known[host] then
-			known[host] = true
-			table.insert(items, {id = host, label = host, icon = "server", detail = i18n.t("panel.remote.ssh_config_detail", "SSH host from ~/.ssh/config"), data = {source = "ssh_config"}})
-		end
-	end
-	local p = picker.new({
-		kind = "remote-add", title = i18n.t("panel.remote.add_title", "Add remote host"), noun = i18n.t("panel.remote.host_noun", "hosts"), search = true,
-		placeholder = i18n.t("panel.remote.add_placeholder", "Filter hosts, or type user@host, IP or host:port"),
-		subtitle = i18n.t("panel.remote.add_subtitle", "Mirrors this host's chat history locally and resumes chats over SSH. Pick a suggestion or type any SSH destination."),
-		state = "ready",
-		items = items,
-		actions = {{id = "close", label = i18n.t("common.cancel", "Cancel"), keys = {"esc"}}, {id = "choose", label = i18n.t("panel.remote.add_host_btn", "Add host"), keys = {"enter"}, primary = true}},
-		data = {on_added = on_added},
-	})
-	open_picker(s, p)
-	local function add_item(item: any)
-		if type(item) ~= "table" or type(item.id) ~= "string" then return end
-		if table.find(configured, item.id) or known[item.id] or not valid_remote_host(item.id) then return end
-		known[item.id] = true
-		table.insert(p.items, item)
-	end
-	local function changed()
-		if p.query and p.query.text ~= "" then sync_typed_item(p, p.query.text, i18n.t("panel.remote.typed_detail", "Use this SSH host or IP")) end
-		picker.settle(p)
-		if live(s) then s.cx:render() end
-	end
-	-- Tern's own saved remote hosts are good suggestions too.
-	local ok, started = pcall(function()
-		tern.process.run({updates.tern_executable(), "remote", "hosts"}, {timeout_ms = 5000}, function(result)
-			if not live(s) or s.picker ~= p or result.status ~= 0 then return end
-			for line in string.gmatch(result.stdout or "", "[^\r\n]+") do
-				local host = string.match(line, "^%s*(%S+)%s*$")
-				if host and not string.find(host, "[%*%?]") then add_item({id = host, label = host, icon = "server", detail = i18n.t("panel.remote.tern_host_detail", "Tern remote host"), data = {source = "tern_host"}}) end
-			end
-			changed()
-		end)
-	end)
-	if not ok or not started then end
-	-- Tailscale peers: MagicDNS name + online state + IP.
-	tailscale_hosts(function(raw: any)
-		if not live(s) or s.picker ~= p then return end
-		if type(raw) == "string" then
-			for _, item in parse_tailscale_hosts(raw) do add_item(item) end
-		end
-		changed()
-	end)
-end
-local function remote_status_detail(st: any): string
-	if st and type(st.error) == "string" and st.error ~= "" then return fmt.error(st.error) end
-	if st and type(st.synced_ms) == "number" then
-		local detail = i18n.t("panel.remote.synced_detail", "Synced {ago} · {chats}", { ago = fmt.ago(st.synced_ms), chats = i18n.plural("panel.bar.chat_count", st.sessions or 0, "{count} chat", "{count} chats") })
-		if type(st.remote_home) == "string" and st.remote_home ~= "" then detail ..= " · " .. st.remote_home end
-		return detail
-	end
-	return i18n.t("panel.remote.not_synced", "Not synced yet")
-end
-local function remote_status_map(s: any): {[string]: any}
-	local out: {[string]: any} = {}
-	if type(s.remote_status) == "table" then
-		for _, h in s.remote_status.hosts or {} do if type(h.host) == "string" then out[h.host] = h end end
-	end
-	return out
-end
 local function open_local_new_chat(s: any, choose: boolean)
 	cancel_flow(s)
 	s.editor = editor.new({name = "", folders = {}})
@@ -1240,8 +911,6 @@ local function open_local_new_chat(s: any, choose: boolean)
 end
 local builders = {}
 function builders.new_chat_items(s: any, suggested: string?): {any}
-	local hosts = configured_remote_hosts()
-	local status_by_host = remote_status_map(s)
 	local items: {any} = {}
 	if type(suggested) == "string" and suggested ~= "" then
 		table.insert(items, {id = "suggested", label = i18n.t("panel.bar.this_folder", "This folder"), detail = fmt.path(suggested), title = suggested, icon = "folder", group = i18n.t("panel.picker.local_group", "Local"), data = {cwd = suggested}})
@@ -1249,14 +918,6 @@ function builders.new_chat_items(s: any, suggested: string?): {any}
 	table.insert(items, {
 		id = "local", label = if type(suggested) == "string" and suggested ~= "" then i18n.t("panel.picker.choose_another_folder", "Choose another folder…") else i18n.t("panel.picker.choose_folder", "Choose a folder…"),
 		detail = i18n.t("panel.picker.browse_local", "Browse folders on this computer"), icon = "folder", group = i18n.t("panel.picker.local_group", "Local"),
-	})
-	for _, host in hosts do
-		table.insert(items, {id = "host:" .. host, label = host, detail = remote_status_detail(status_by_host[host]), icon = "server", group = i18n.t("panel.picker.remote_group", "Remote hosts")})
-	end
-	table.insert(items, {
-		id = "add-host", label = i18n.t("panel.remote.add_remote_host_label", "Add remote host…"),
-		detail = if #hosts == 0 then i18n.t("panel.remote.add_remote_host_first", "Connect a server over SSH: Tailscale, ~/.ssh/config, or an IP / user@host") else i18n.t("panel.remote.add_remote_host_more", "Connect another server over SSH"),
-		icon = "plus", group = i18n.t("panel.picker.remote_group", "Remote hosts"),
 	})
 	return items
 end
@@ -1276,22 +937,7 @@ function builders.open_chats_items(chats: {any}): {any}
 	end
 	return items
 end
-function builders.remote_folder_host_items(s: any): {any}
-	local hosts = configured_remote_hosts()
-	local status_by_host = remote_status_map(s)
-	local items = {}
-	for _, host in hosts do
-		table.insert(items, {id = host, label = host, detail = remote_status_detail(status_by_host[host]), icon = "server"})
-	end
-	table.insert(items, {
-		id = "add-host", label = i18n.t("panel.remote.add_remote_host_label", "Add remote host…"),
-		detail = if #hosts == 0 then i18n.t("panel.remote.add_remote_host_first", "Connect a server over SSH: Tailscale, ~/.ssh/config, or an IP / user@host") else i18n.t("panel.remote.add_remote_host_more", "Connect another server over SSH"),
-		icon = "plus",
-	})
-	return items
-end
 open_new_chat_picker = function(s: any, choose: boolean, suggested: string?)
-	if s.mode ~= "settings" then fetch_remote_status(s) end
 	s.picker = picker.new({
 		kind = "new-chat", title = i18n.t("panel.bar.new_chat", "New chat"), subtitle = i18n.t("panel.picker.new_chat_subtitle", "Choose where this chat runs"),
 		icon = "pen", noun = i18n.t("panel.picker.place_noun", "places"), search = true, placeholder = i18n.t("panel.picker.filter_places", "Filter places"),
@@ -1310,51 +956,6 @@ local function open_open_chats_picker(s: any, chats: {any})
 		data = {chats = chats},
 	})
 	s.cx:frame({{"focus", NULL}})
-end
-open_remote_folder_host_picker = function(s: any, launch_choose: boolean?, suggested: string?)
-	if not s.editor and launch_choose == nil then return end
-	if s.mode ~= "settings" then fetch_remote_status(s) end
-	s.picker = picker.new({
-		kind = "remote-folder-host",
-		title = if launch_choose ~= nil then i18n.t("panel.remote.folder_host_title_launch", "New chat on a host") else i18n.t("panel.remote.folder_host_title_add", "Add remote folder"),
-		subtitle = if launch_choose ~= nil then i18n.t("panel.remote.folder_host_subtitle_launch", "Choose the host this chat runs on.") else i18n.t("panel.remote.folder_host_subtitle_add", "Choose the host this project's remote chats run on."),
-		icon = "server", noun = i18n.t("panel.remote.host_noun", "hosts"), search = true, placeholder = i18n.t("panel.remote.filter_hosts", "Filter hosts"),
-		state = "ready", items = builders.remote_folder_host_items(s),
-		empty = i18n.t("panel.remote.folder_host_empty", "No remote hosts yet. Choose Add remote host… above, or add one in Settings → Remote hosts."),
-		actions = {{id = "close", label = i18n.t("common.back", "Back"), keys = {"esc"}}, {id = "choose", label = i18n.t("panel.remote.choose_host", "Choose host"), keys = {"enter"}, primary = true}},
-		data = {launch = launch_choose, suggested = suggested},
-	})
-	s.cx:frame({{"focus", NULL}})
-end
-open_remote_folder_path_picker = function(s, host, launch_choose: boolean?, suggested: string?)
-	local launch = launch_choose ~= nil
-	if not s.editor and not launch then return end
-	local p = picker.new({
-		kind = "remote-folder-path",
-		title = if launch then i18n.t("panel.remote.folder_path_title_launch", "New chat on {host}", { host = host }) else i18n.t("panel.remote.folder_path_title_add", "Add remote folder on {host}", { host = host }),
-		subtitle = i18n.t("panel.remote.folder_path_subtitle", "Pick a folder seen in this host's chats, or type an absolute path."),
-		icon = "server", noun = i18n.t("editor.browser_noun", "folders"), search = true, placeholder = i18n.t("panel.remote.folder_path_placeholder", "Type a remote path, like /home/you/app"),
-		state = "loading", items = {}, empty = i18n.t("panel.remote.folder_path_empty", "No folders seen on this host yet. Type an absolute path above."),
-		actions = {{id = "close", label = i18n.t("common.back", "Back"), keys = {"esc"}}, {id = "choose", label = if launch then i18n.t("panel.launch.start_chat", "Start chat") else i18n.t("editor.browser_add", "Add folder"), keys = {"enter"}, primary = true}},
-		data = {host = host, launch = launch_choose, suggested = suggested},
-	})
-	s.picker = p
-	s.cx:frame({{"focus", NULL}})
-	cli.request({op = "remote-folders", host = host}, function(data, err)
-		if s.picker ~= p then return end
-		p.state = if err then "error" else "ready"
-		p.message = if err then fmt.error(err) else nil
-		local items = {}
-		for _, f in (data and data.folders) or {} do
-			if type(f.path) == "string" and valid_remote_path(f.path) then
-				table.insert(items, {id = "path:" .. f.path, label = f.path, detail = i18n.plural("panel.bar.chat_count", f.chats or 0, "{count} chat", "{count} chats"), icon = "folder", data = {path = f.path, chats = f.chats or 0}})
-			end
-		end
-		p.items = items
-		if p.query and p.query.text ~= "" then sync_remote_path_item(p, p.query.text) end
-		picker.settle(p)
-		if live(s) then s.cx:render() end
-	end)
 end
 local function project_items(projects: any, current: string?): {any}
 	local names: {[string]: number} = {}
@@ -1731,11 +1332,8 @@ launch_plan = function(s: any, harness: string, from_default: boolean)
 	local custom_command = if custom then custom.command else nil
 	local label = harness_label(s, harness)
 	local payload
-	if target.host and target.path then
-		payload = {op = "remote-launch", harness = api_harness, host = target.host, path = target.path, custom_command = custom_command}
-	else
-		payload = {op = "launch-plan", harness = api_harness, project_id = target.project_id, cwd = target.cwd, primary = target.primary, custom_command = custom_command}
-	end
+	if target.host then end_launch_wait(s); s.error = "Remote launches disabled"; return end
+	payload = {op = "launch-plan", harness = api_harness, project_id = target.project_id, cwd = target.cwd, primary = target.primary, custom_command = custom_command}
 	request(s, payload, function(plan)
 		end_launch_wait(s)
 		if #(plan.warnings or {}) == 0 then launch_route(s, plan); return end
@@ -1770,17 +1368,6 @@ local function project_launch_targets(p: any): {any}
 	local locals = project_local_folders(p)
 	if #locals > 0 then
 		table.insert(out, {id = "local", label = i18n.t("panel.launch.this_machine", "This machine"), detail = locals[1], icon = "terminal", local_folder = locals[1]})
-	end
-	local seen: {[string]: boolean} = {}
-	for _, f in p.folders or {} do
-		local host, path = split_remote_folder(f)
-		if host and path then
-			local key = host .. "|" .. path
-			if not seen[key] then
-				seen[key] = true
-				table.insert(out, {id = "remote:" .. key, label = "@" .. host, detail = path, icon = "server", host = host, path = path})
-			end
-		end
 	end
 	return out
 end
@@ -1965,7 +1552,6 @@ local MENU_META: {[string]: any} = {
 	["copy-pr"] = {key = "panel.menu.copy_pr", label = "Copy PR URL", icon = "copy"},
 	["live-focus"] = {key = "panel.menu.live_focus", label = "Focus agent", icon = "activity"},
 	["live-copy-cwd"] = {key = "panel.menu.live_copy_cwd", label = "Copy folder", icon = "copy"},
-	["pr-refresh"] = {key = "panel.menu.pr_refresh", label = "Refresh pull requests", icon = "redo"},
 }
 local function native_menu(s: any, key: string): {any}
 	local out: {any} = {}
@@ -1989,7 +1575,7 @@ local function open_menu(s: any, key: string?)
 	cancel_flow(s)
 	local kind = if s.rows[key] then s.rows[key].kind else nil
 	if not key or not kind or (kind ~= "session" and kind ~= "project" and kind ~= "live" and kind ~= "pr") then
-		local ids = if s.mode == "search" then {"scope=workspace", "scope=repository", "scope=all", "-", "filter", "filter-project=all", "-", "sort=updated", "sort=relevance"} else {"new-chat", "new-chat-with…", "new-chat-anywhere", "open-chats", "create", "-", "recent=folder", "recent=all", "-", "refresh", "pr-refresh"}
+		local ids = if s.mode == "search" then {"scope=workspace", "scope=repository", "scope=all", "-", "filter", "filter-project=all", "-", "sort=updated", "sort=relevance"} else {"new-chat", "new-chat-with…", "new-chat-anywhere", "open-chats", "create", "-", "recent=folder", "recent=all", "-", "refresh"}
 		s.menu = {ids = ids, selected = ids[1], mode = s.mode, title = if s.mode == "search" then i18n.t("panel.menu.search_options_title", "Search options") else i18n.t("panel.nav.projects", "Projects")}
 		return
 	end
@@ -2163,8 +1749,7 @@ local function change_mode(s: any, mode: string)
 	cancel_flow(s)
 	if s.mode == "workspaces" then workspaces.leave(s) end
 	s.mode = mode; s.page = 0; s.settings_focus = nil
-	if mode == "settings" then watch_shortcuts(s); fetch_remote_status(s) end
-	if mode == "projects" then fetch_prs(s, false) end
+	if mode == "settings" then watch_shortcuts(s) end
 	rebuild(s); reload(s)
 	s.cx:frame({{"focus", NULL}})
 end
@@ -2176,51 +1761,7 @@ end
 
 -- Actions ------------------------------------------------------------------------------------
 
-local SETTINGS = {"default", "custom-commands", "new-chat-placement", "icons", "resume-placement", "archived", "ignored", "refresh", "update-auto", "update-auto-install", "update-check", "update-install", "update-copy", "shortcut-projects", "shortcut-search", "shortcut-settings", "shortcut-new-chat", "shortcut-new-chat-with", "shortcut-open-chats", "shortcut-next-open-chat", "shortcut-prev-open-chat", "keyboard", "keyconfig"}
-local function update_busy(snapshot: any): boolean
-	return snapshot.status == "checking" or snapshot.status == "installing"
-end
-function builders.update_confirm_body(current_version: string, latest_version: string): {any}
-	return {
-		c.note(i18n.t("panel.updates.confirm_body_1", "Replace installed plugin files with the official main branch as it exists when installation runs, then reload the plugin. Open Projects panes may close.")),
-		c.note(i18n.t("panel.updates.confirm_body_2", "Linked development checkouts are not overwritten. Use a regular plugin installation to update from here.")),
-		c.note(i18n.t("panel.updates.confirm_body_3", "Installed {current}. Last checked version: {latest}; the official version may advance before installation. Updates are never installed automatically.", { current = current_version, latest = latest_version })),
-	}
-end
-function builders.auto_install_confirm_body(available_version: string?): {any}
-	local body = {
-		c.note(i18n.t("panel.updates.auto_confirm_body_1", "Installs the latest official main branch whenever a check finds a newer version, replacing plugin files and reloading the plugin (open Projects panes may close).")),
-		c.note(i18n.t("panel.updates.auto_confirm_body_2", "Linked development checkouts are never overwritten.")),
-		c.note(i18n.t("panel.updates.auto_confirm_body_3", "Installation waits for permanent chat deletion.")),
-		c.note(i18n.t("panel.updates.auto_confirm_body_4", "A failed automatic installation is not retried for the same version.")),
-	}
-	if available_version then
-		table.insert(body, c.note(i18n.t("panel.updates.auto_confirm_available", "Version {version} is available and will install now.", { version = available_version })))
-	end
-	return body
-end
-local function confirm_update(s: any)
-	local snapshot = updates.get()
-	if snapshot.status ~= "available" or not snapshot.latest_version or snapshot.install_blocked then return end
-	cancel_flow(s)
-	s.update_confirm_seq = (s.update_confirm_seq or 0) + 1
-	local accept = "update-install-" .. tostring(s.update_confirm_seq)
-	s.confirm = {kind = "update", title = i18n.t("panel.updates.confirm_title", "Install latest official Projects plugin?"),
-		body = builders.update_confirm_body(snapshot.current_version, snapshot.latest_version),
-		buttons = {{id = "cancel", label = i18n.t("common.cancel", "Cancel")}, {id = accept, label = i18n.t("panel.updates.install_btn", "Install update"), variant = "primary"}}, focus = 1,
-		current_version = snapshot.current_version, version = snapshot.latest_version, accept = accept}
-end
-local function confirm_auto_install(s: any)
-	cancel_flow(s)
-	s.update_confirm_seq = (s.update_confirm_seq or 0) + 1
-	local accept = "update-auto-install-" .. tostring(s.update_confirm_seq)
-	local snapshot = updates.get()
-	local available_version = if snapshot.status == "available" and snapshot.latest_version then snapshot.latest_version else nil
-	s.confirm = {kind = "auto-install", title = i18n.t("panel.updates.auto_confirm_title", "Install updates automatically?"),
-		body = builders.auto_install_confirm_body(available_version),
-		buttons = {{id = "cancel", label = i18n.t("common.cancel", "Cancel")}, {id = accept, label = i18n.t("panel.updates.turn_on", "Turn on"), variant = "primary"}}, focus = 1,
-		available_version = available_version, accept = accept}
-end
+local SETTINGS = {"default", "custom-commands", "new-chat-placement", "icons", "resume-placement", "archived", "ignored", "refresh", "shortcut-projects", "shortcut-search", "shortcut-settings", "shortcut-new-chat", "shortcut-new-chat-with", "shortcut-open-chats", "shortcut-next-open-chat", "shortcut-prev-open-chat", "keyboard", "keyconfig"}
 local function hide_busy(s: any)
 	cancel_flow(s)
 	s.editor = nil; s.archived_picker = nil
@@ -2236,23 +1777,12 @@ local function picker_action(s: any, act: string?)
 			elseif back == "launch" then harness_picker(s, "launch"); return
 			elseif back == "custom-commands" then custom_commands_picker(s); return end
 		end
-		if (p.kind == "remote-folder-host" or p.kind == "remote-folder-path") and p.data and p.data.launch ~= nil then
-			open_new_chat_picker(s, p.data.launch == true, p.data.suggested)
-			return
-		end
 		if s.busy then hide_busy(s) else cancel_flow(s) end
 		return
 	end
 	if s.busy then return end
 	for _, a in p.actions do if a.id == act and a.disabled then return end end
 	if act == "query" then
-		if p.kind == "remote-add" and p.query then
-			sync_typed_item(p, p.query.text, i18n.t("panel.remote.typed_detail", "Use this SSH host or IP"))
-			s.cx:render()
-		elseif p.kind == "remote-folder-path" and p.query then
-			sync_remote_path_item(p, p.query.text)
-			s.cx:render()
-		end
 		return
 	end
 	if act == "clear" then
@@ -2361,25 +1891,6 @@ local function picker_action(s: any, act: string?)
 		end
 	elseif p.kind == "filter" then
 		if act == "choose" and it then action(s, "filter-project", it.id); s.picker = nil end
-	elseif p.kind == "remote-add" then
-		if act == "choose" then
-			local host = if it then it.id else trim_text(p.query and p.query.text or "")
-			if not valid_remote_host(host) then
-				p.state = "error"
-				p.message = i18n.t("panel.remote.invalid_host", "Enter an SSH host, user@host, IP or host:port without spaces.")
-				s.cx:render()
-				return
-			end
-			local hosts = configured_remote_hosts()
-			if not table.find(hosts, host) then table.insert(hosts, host); save_remote_hosts(hosts) end
-			local on_added = p.data and p.data.on_added
-			s.picker = nil
-			s.remote_error = nil
-			toast(s, "info", i18n.t("panel.remote.syncing_title", "Syncing {host}", { host = host }), i18n.t("panel.remote.syncing_body", "Mirroring its chat history."))
-			sync_remotes(s, host)
-			fetch_remote_status(s)
-			if type(on_added) == "function" then on_added() end
-		end
 	elseif p.kind == "launch-target" then
 		if act == "choose" and it and p.data and it.data then
 			local project = p.data.project
@@ -2403,44 +1914,6 @@ local function picker_action(s: any, act: string?)
 				start_launch(s, choose)
 			elseif it.id == "local" then
 				open_local_new_chat(s, choose)
-			elseif it.id == "add-host" then
-				open_remote_picker(s, function() open_new_chat_picker(s, choose, suggested) end)
-			elseif string.sub(it.id, 1, 5) == "host:" then
-				open_remote_folder_path_picker(s, string.sub(it.id, 6), choose, suggested)
-			end
-		end
-	elseif p.kind == "remote-folder-host" then
-		if act == "choose" and it then
-			local launch = p.data and p.data.launch
-			local suggested = p.data and p.data.suggested
-			if it.id == "add-host" then
-				open_remote_picker(s, function() open_remote_folder_host_picker(s, launch, suggested) end)
-			else
-				open_remote_folder_path_picker(s, it.id, launch, suggested)
-			end
-		end
-	elseif p.kind == "remote-folder-path" then
-		if act == "choose" and it and p.data then
-			local host = p.data.host
-			local path = it.data and it.data.path
-			if type(host) == "string" and valid_remote_path(path) then
-				if p.data.launch ~= nil then
-					local choose = p.data.launch == true
-					s.picker = nil
-					s.launch_target = {label = "@" .. host .. " · " .. tostring(path), host = host, path = path, folders = 1}
-					start_launch(s, choose)
-				else
-					local d = s.editor
-					if d then
-						local folder = "ssh://" .. host .. tostring(path)
-						if table.find(d.folders, folder) then toast(s, "info", i18n.t("panel.remote.already_in_project", "Already in project"), folder)
-						else editor.add_folder(d, folder) end
-						s.picker = nil
-						d.focus = "add-folder"
-						s.cx:frame({{"focus", NULL}})
-						focus_editor_field(s)
-					end
-				end
 			end
 		end
 	elseif p.kind == "archived" then
@@ -2477,66 +1950,12 @@ local function confirm_action(s: any, id: string)
 	if not conf then return end
 	for _, b in conf.buttons do if b.id == id and b.disabled then return end end
 	if id == "cancel" then
-		if s.busy and conf.kind ~= "update" and conf.kind ~= "auto-install" then hide_busy(s); return end
+		if s.busy then hide_busy(s); return end
 		cancel_flow(s)
 		if s.archived_picker then s.picker = s.archived_picker; s.archived_picker = nil end
 		return
 	end
-	if conf.kind == "remote-forget" then
-		if id ~= "forget-remote" then return end
-		local host = conf.host
-		s.confirm = nil
-		s.remote_syncing = true
-		cli.request({op = "remote-forget", host = host}, function(_, err)
-			s.remote_syncing = false
-			if not live(s) then return end
-			if err then
-				toast(s, "error", i18n.t("panel.remote.forget_failed", "Couldn't forget remote host"), fmt.error(err))
-				s.cx:render()
-				return
-			end
-			local hosts = {}
-			for _, h in configured_remote_hosts() do if h ~= host then table.insert(hosts, h) end end
-			save_remote_hosts(hosts)
-			toast(s, "success", i18n.t("panel.remote.forgot", "Forgot {host}", { host = host }), i18n.t("panel.remote.forgot_body", "Its mirrored chats were removed."))
-			cli.run({"index"}, cli.TIMEOUT_INDEX, function()
-				if not live(s) then return end
-				reload(s)
-				fetch_remote_status(s)
-			end)
-		end)
-		return
-	end
-	if s.busy and conf.kind ~= "update" and conf.kind ~= "auto-install" then return end
-	if conf.kind == "update" then
-		-- Only this dialog's affirmative action can grant consent, never a stale click.
-		if id ~= conf.accept then return end
-		local snapshot = updates.get()
-		if snapshot.status ~= "available" or snapshot.latest_version ~= conf.version or snapshot.install_blocked then
-			conf.error_kind = "available_changed"
-			conf.error = i18n.t("panel.updates.available_changed", "The available update changed. Cancel and review the latest version before installing.")
-			conf.buttons[2].disabled = true
-			conf.focus = 1
-			return
-		end
-		s.confirm = nil
-		updates.install(conf.version)
-		return
-	end
-	if conf.kind == "auto-install" then
-		if id ~= conf.accept then return end
-		local snapshot = updates.get()
-		if not snapshot.automatic or update_busy(snapshot) then
-			conf.error_kind = if not snapshot.automatic then "requires_auto_checks" else "in_progress"
-			conf.error = if not snapshot.automatic then i18n.t("panel.updates.requires_auto_checks", "Requires automatic checks.") else i18n.t("panel.updates.in_progress", "Update check or installation is in progress.")
-			conf.buttons[2].disabled = true
-			conf.focus = 1
-			return
-		end
-		s.confirm = nil
-		updates.set_auto_install(true)
-		return
-	end
+	if s.busy then return end
 	if id == "edit-launch-project" then
 		local pid = conf.data.project_id
 		for _, p in s.projects do if tostring(p.id) == pid then open_editor(s, p); return end end
@@ -2608,11 +2027,6 @@ local function row_action(s: any, act: string, key: string)
 	if not row then return end
 	s.menu = nil
 	if row.kind == "session" then
-		if act == "open-pr" then
-			local pr = sv.pr_for_chat(s.prs, row.ref)
-			if pr and pr.url then s.cx:open(pr.url) end
-			return
-		end
 		chat_action(s, act, row.ref); return
 	end
 	if row.kind == "live" then
@@ -2642,6 +2056,14 @@ local function row_action(s: any, act: string, key: string)
 	elseif act == "remove-project…" then confirm_remove(s, p) end
 end
 action = function(s: any, act: string, value: string?)
+	if act == "workspace-layout" then
+		local row = s.sel and s.rows[s.sel]
+		if row and row.kind == "project" then
+			local root = if s.view == "mine" then (row.ref.folders or {})[1] else row.ref.root
+			if root then s.cx:open("tern-projects://layout?cwd=" .. fmt.pct(root)) end
+		end
+		return
+	end
 	if act == "dismiss-error" then s.error = nil; return end
 	if act == "toggle-section" then
 		local key = fmt.unpct(value or "")
@@ -2662,24 +2084,6 @@ action = function(s: any, act: string, value: string?)
 		end
 		return
 	end
-	if act == "open-pr" then
-		local url = fmt.unpct(value or "")
-		if string.match(url, "^https?://") then s.cx:open(url) end
-		return
-	end
-	if act == "copy-pr" then
-		copy(s, fmt.unpct(value or ""), i18n.t("panel.resume.what_pr_url", "PR URL"))
-		return
-	end
-	if act == "pr-refresh" then
-		s.settings_focus = "prs"
-		fetch_prs(s, true)
-		return
-	end
-	if act == "remote-add" then
-		open_remote_picker(s)
-		return
-	end
 	if act == "new-chat-anywhere" then
 		cancel_flow(s)
 		open_new_chat_picker(s, false, if s.ctx_cwd ~= "" then s.ctx_cwd else nil)
@@ -2694,38 +2098,12 @@ action = function(s: any, act: string, value: string?)
 		cancel_flow(s)
 		if act == "new-chat-launcher" then
 			local suggested = if type(payload.cwd) == "string" and payload.cwd ~= "" then payload.cwd else s.ctx_cwd
+			if tern.runtime.os == "windows" then suggested = require("../lib/wsl").linux(suggested) end
 			open_new_chat_picker(s, payload.choose == true, if suggested ~= "" then suggested else nil)
 		else
 			local chats = payload.chats
 			if type(chats) ~= "table" then chats = s.live or {} end
 			open_open_chats_picker(s, chats)
-		end
-		return
-	end
-	if act == "remote-sync-all" then
-		s.settings_focus = "remote-sync"
-		sync_remotes(s)
-		fetch_remote_status(s)
-		return
-	end
-	if act == "remote-sync" then
-		local host = fmt.unpct(value or "")
-		if host ~= "" then
-			s.settings_focus = "remote:" .. host
-			sync_remotes(s, host)
-			fetch_remote_status(s)
-		end
-		return
-	end
-	if act == "remote-forget" then
-		local host = fmt.unpct(value or "")
-		if host ~= "" then
-			cancel_flow(s)
-			s.confirm = {
-				kind = "remote-forget", title = i18n.t("panel.remote.forget_title", "Forget remote host “{host}”?", { host = host }), host = host,
-				body = {c.note(i18n.t("panel.remote.forget_body", "Removes this machine's mirror of the host's chats from the index. Nothing on the remote machine is deleted."))},
-				buttons = {{id = "cancel", label = i18n.t("common.cancel", "Cancel")}, {id = "forget-remote", label = i18n.t("panel.remote.forget_btn", "Forget"), variant = "danger"}}, focus = 1,
-			}
 		end
 		return
 	end
@@ -2745,35 +2123,6 @@ action = function(s: any, act: string, value: string?)
 		return
 	end
 	-- Plugin updates do not depend on the Rust backend or its mutation state.
-	if act == "update-review" then
-		change_mode(s, "settings"); s.settings_focus = "update-install"; return
-	elseif act == "update-copy" then
-		s.settings_focus = "update-copy"
-		copy(s, updates.get().command, i18n.t("panel.resume.what_update_command", "update command"))
-		return
-	elseif act == "update-auto-install" and (value == "off" or (value == nil and updates.get().auto_install)) then
-		s.settings_focus = "update-auto-install"
-		updates.set_auto_install(false)
-		return
-	elseif act == "update-check" or act == "update-auto" or act == "update-auto-install" or act == "update-install" then
-		local snapshot = updates.get()
-		if update_busy(snapshot) then return end
-		if act == "update-check" then s.settings_focus = "update-check"; updates.check()
-		elseif act == "update-install" then s.settings_focus = "update-install"; confirm_update(s)
-		elseif act == "update-auto" then
-			s.settings_focus = "update-auto"
-			if value == nil or value == "on" or value == "off" then
-				updates.set_automatic(if value == nil then not snapshot.automatic else value == "on")
-			end
-		elseif act == "update-auto-install" then
-			s.settings_focus = "update-auto-install"
-			if not snapshot.automatic then return end
-			if (value == "on" or value == nil) and not snapshot.auto_install then
-				confirm_auto_install(s)
-			end
-		end
-		return
-	end
 	if s.busy then return end
 	if act == "editor" then local a, v = string.match(fmt.unpct(value or ""), "^([^=]+)=(.*)$"); editor_intent(s, a or fmt.unpct(value or ""), v); return end
 	if act == "mode" then change_mode(s, value or "projects")
@@ -2880,8 +2229,6 @@ local function settings_key(s: any, k: Key): boolean
 	end
 	local f = s.settings_focus
 	if f == "icons" and (name == "left" or name == "right") then action(s, "icon-style", if name == "left" then "color" else "monochrome"); return true end
-	if f == "update-auto" and (name == "left" or name == "right") then action(s, "update-auto", if name == "left" then "on" else "off"); return true end
-	if f == "update-auto-install" and (name == "left" or name == "right") then action(s, "update-auto-install", if name == "left" then "on" else "off"); return true end
 	if (name == "enter" or name == "space") and f then
 		if f == "default" then action(s, "default-picker", nil)
 		elseif f == "custom-commands" then action(s, "custom-commands", nil)
@@ -2890,7 +2237,7 @@ local function settings_key(s: any, k: Key): boolean
 		elseif f == "archived" then action(s, "archived", nil)
 		elseif f == "ignored" then action(s, "ignored", nil)
 		elseif f == "refresh" then refresh(s)
-		elseif f == "update-auto" or f == "update-auto-install" or f == "update-check" or f == "update-install" or f == "update-copy" or f == "keyboard" or f == "keyconfig" then action(s, f, nil)
+		elseif f == "keyboard" or f == "keyconfig" then action(s, f, nil)
 		elseif string.sub(f, 1, 9) == "shortcut-" then action(s, "shortcut-copy", string.sub(f, 10)) end
 		return true
 	end
@@ -3212,53 +2559,6 @@ local function setting_row(key: string, focused: boolean, label: string, desc: s
 		ui.el("div", {class = "tp-set-c"}, {control}),
 	})
 end
-local function updates_view(s: any): any
-	local snapshot = s.update_snapshot
-	local f, busy = s.settings_focus, update_busy(snapshot)
-	local labels = {
-		idle = i18n.t("panel.updates.status_idle", "Not checked yet"), checking = i18n.t("panel.updates.status_checking", "Checking for updates…"), current = i18n.t("panel.updates.status_current", "Up to date"),
-		available = i18n.t("panel.updates.status_available", "Update available"), installing = i18n.t("panel.updates.status_installing", "Installing update…"), updated = i18n.t("panel.updates.status_updated", "Update installed"), error = i18n.t("panel.updates.status_error", "Update failed"),
-	}
-	local descriptions = {
-		idle = i18n.t("panel.updates.desc_idle", "Check the official GitHub main branch for a newer version."),
-		checking = i18n.t("panel.updates.desc_checking", "Contacting the official GitHub repository."),
-		current = i18n.t("panel.updates.desc_current", "The installed version is current."),
-		available = i18n.t("panel.updates.desc_available", "Review and confirm before replacing installed plugin files."),
-		installing = i18n.t("panel.updates.desc_installing", "Replacing installed files and reloading the plugin. Please wait."),
-		updated = i18n.t("panel.updates.desc_updated", "The new plugin version is installed."),
-		error = i18n.t("panel.updates.desc_error", "Check again, or copy the update command to run in your terminal."),
-	}
-	local automatic = if snapshot.automatic then "on" else "off"
-	local on_label, off_label = i18n.t("common.on", "On"), i18n.t("common.off", "Off")
-	local rows = {
-		setting_row("update-version", false, i18n.t("panel.updates.installed_version", "Installed version"), i18n.t("panel.updates.installed_version_desc", "Projects plugin on this machine."), c.note(snapshot.current_version)),
-		setting_row("update-latest", false, i18n.t("panel.updates.latest_version", "Latest version"), if snapshot.checked_at then i18n.t("panel.updates.checked_ago", "Checked {ago}", { ago = fmt.ago(snapshot.checked_at * 1000) }) else i18n.t("panel.updates.no_check_yet", "No completed check yet."),
-			c.note(snapshot.latest_version or i18n.t("panel.updates.not_checked", "Not checked"))),
-		setting_row("update-auto", f == "update-auto", i18n.t("panel.updates.automatic_checks", "Automatic checks"), i18n.t("panel.updates.automatic_checks_desc", "At startup and every 15 minutes."),
-			if busy then c.button(if snapshot.automatic then on_label else off_label, nil, {size = "sm", disabled = true, focused = f == "update-auto"})
-			else c.seg({{id = "on", label = on_label}, {id = "off", label = off_label}}, automatic, "update-auto", {size = "sm", focused = if f == "update-auto" then automatic else nil})),
-		setting_row("update-auto-install", f == "update-auto-install", i18n.t("panel.updates.automatic_install", "Automatic installation"),
-			if not snapshot.automatic then i18n.t("panel.updates.requires_auto_checks", "Requires automatic checks.") else i18n.t("panel.updates.automatic_install_desc", "Install new official versions without review. Off by default."),
-			if not snapshot.auto_install and (busy or not snapshot.automatic) then c.button(off_label, nil, {size = "sm", disabled = true, focused = f == "update-auto-install"})
-			else c.seg({{id = "on", label = on_label}, {id = "off", label = off_label}}, if snapshot.auto_install then "on" else "off", "update-auto-install", {size = "sm", focused = if f == "update-auto-install" then (if snapshot.auto_install then "on" else "off") else nil})),
-		setting_row("update-check", f == "update-check", labels[snapshot.status], descriptions[snapshot.status],
-			c.button(if snapshot.status == "checking" then i18n.t("panel.updates.checking_btn", "Checking…") else i18n.t("panel.updates.check_now", "Check now"), "update-check", {size = "sm", disabled = busy, focused = f == "update-check"})),
-	}
-	if snapshot.message then
-		-- An available update only carries an error banner after a failed automatic installation.
-		local failed = snapshot.status == "error" or (snapshot.status == "available" and (snapshot.auto_failed == true or string.find(snapshot.message, "^Automatic installation failed") ~= nil))
-		table.insert(rows, c.banner("update-message", if failed then "error" else "info", if failed then "warn" else nil, snapshot.message))
-	end
-	table.insert(rows, setting_row("update-install", f == "update-install", i18n.t("panel.updates.install_btn", "Install update"),
-		if snapshot.install_blocked then i18n.t("panel.updates.install_wait_deletion", "Wait for permanent chat deletion to finish.")
-		elseif snapshot.status == "available" then i18n.t("panel.updates.install_review_desc", "Review the latest official plugin (last checked {version}).", { version = snapshot.latest_version })
-		elseif snapshot.status == "installing" then i18n.t("panel.updates.install_in_progress_desc", "Installation is in progress.")
-		else i18n.t("panel.updates.install_check_first", "Check for an available update first."),
-		c.button(if snapshot.status == "installing" then i18n.t("panel.updates.installing_btn", "Installing…") else i18n.t("common.review_ellipsis", "Review…"), "update-install", {size = "sm", variant = "primary", disabled = snapshot.status ~= "available" or snapshot.install_blocked, focused = f == "update-install"})))
-	table.insert(rows, setting_row("update-copy", f == "update-copy", i18n.t("panel.updates.terminal_update", "Terminal update"), i18n.t("panel.updates.terminal_update_desc", "Copy the manual reinstall command. Linked dev checkouts are not overwritten."),
-		c.button(i18n.t("panel.updates.copy_command", "Copy command"), "update-copy", {size = "sm", icon = "copy", focused = f == "update-copy", title = snapshot.command})))
-	return ui.el("div", {key = "updates", class = "tp-card"}, rows)
-end
 local function shortcut_keys(chords: {string}?): any
 	if not chords then return c.note(i18n.t("common.loading", "Loading…")) end
 	if #chords == 0 then return c.note(i18n.t("panel.settings.not_bound", "Not bound")) end
@@ -3273,62 +2573,6 @@ local function shortcut_keys(chords: {string}?): any
 	return ui.el("div", {class = "tp-shortcut-keys"}, keys)
 end
 
-local function remote_view(s: any): any
-	local f = s.settings_focus
-	local configured = configured_remote_hosts()
-	local status_by_host: {[string]: any} = {}
-	if type(s.remote_status) == "table" then
-		for _, h in s.remote_status.hosts or {} do
-			if type(h.host) == "string" then status_by_host[h.host] = h end
-		end
-	end
-	local rows: {any} = {}
-	for _, host in configured do
-		local st = status_by_host[host]
-		local desc
-		if st and type(st.error) == "string" and st.error ~= "" then
-			desc = fmt.error(st.error)
-		elseif st and type(st.synced_ms) == "number" then
-			desc = if type(st.sessions) == "number"
-				then i18n.t("panel.remote.synced_detail", "Synced {ago} · {chats}", { ago = fmt.ago(st.synced_ms), chats = i18n.plural("panel.bar.chat_count", st.sessions, "{count} chat", "{count} chats") })
-				else i18n.t("panel.remote.synced_ago", "Synced {ago}", { ago = fmt.ago(st.synced_ms) })
-			if type(st.remote_home) == "string" and st.remote_home ~= "" then desc ..= " · " .. st.remote_home end
-		else
-			desc = i18n.t("panel.remote.not_synced_dot", "Not synced yet.")
-		end
-		table.insert(rows, setting_row("remote:" .. host, f == "remote:" .. host, host, desc, ui.el("div", {class = "tp-set-b"}, {
-			c.button(if s.remote_syncing then i18n.t("panel.remote.syncing", "Syncing…") else i18n.t("panel.remote.sync", "Sync"), "remote-sync=" .. fmt.pct(host), {size = "sm", icon = "redo", disabled = s.remote_syncing}),
-			c.icon_button("trash", "remote-forget=" .. fmt.pct(host), i18n.t("panel.remote.forget_title_btn", "Forget {host}", { host = host }), {size = "sm", variant = "ghost"}),
-		})))
-	end
-	if #configured == 0 then
-		table.insert(rows, ui.el("div", {class = "tp-set"}, {
-			ui.el("div", {class = "tp-set-l"}, {
-				ui.el("div", {class = "tp-set-t", text = i18n.t("panel.remote.empty_title", "No remote hosts")}),
-				ui.el("div", {class = "tp-set-d", text = i18n.t("panel.remote.empty_body", "Add an SSH host to mirror its chat history and resume its chats over SSH.")}),
-			}),
-		}))
-	end
-	if s.remote_error then table.insert(rows, c.banner("remote-error", "error", "warn", s.remote_error)) end
-	table.insert(rows, setting_row("remote-add", f == "remote-add", i18n.t("panel.remote.add_remote_host_label", "Add remote host…"), i18n.t("panel.remote.add_desc", "From ~/.ssh/config, Tailscale, or any user@host, IP or host:port you type."), c.button(i18n.t("common.add_ellipsis", "Add…"), "remote-add", {size = "sm", icon = "plus", focused = f == "remote-add"})))
-	return ui.el("div", {class = "tp-card"}, rows)
-end
-local function prs_description(s: any): string
-	if s.prs_loading then return i18n.t("panel.prs.loading_gh", "Loading pull requests from GitHub…") end
-	if s.prs_error then return fmt.error(s.prs_error) end
-	if s.prs_gh == "ok" then
-		return if s.prs_at
-			then i18n.t("panel.prs.showing_gh_updated", "Showing PR state from gh · updated {ago}", { ago = fmt.ago(s.prs_at * 1000) })
-			else i18n.t("panel.prs.showing_gh", "Showing PR state from gh")
-	elseif s.prs_gh == "missing" then
-		return i18n.t("panel.prs.install_gh", "Install GitHub CLI (gh) to show pull requests on chats and projects.")
-	elseif s.prs_gh == "unauthenticated" then
-		return i18n.t("panel.prs.auth_gh", "Run gh auth login to show pull requests.")
-	elseif s.prs_gh == "error" then
-		return if type(s.prs_message) == "string" and s.prs_message ~= "" then s.prs_message else i18n.t("panel.prs.gh_failed", "gh failed. Check the GitHub CLI.")
-	end
-	return i18n.t("panel.prs.desc_default", "Checked when projects load; pull requests appear on chats and projects.")
-end
 local function settings_view(s: any): any
 	local f = s.settings_focus
 	local default = s.settings.default_harness
@@ -3411,15 +2655,6 @@ local function settings_view(s: any): any
 			setting_row("refresh", f == "refresh", i18n.t("panel.settings.chat_index", "Chat index"), index_desc,
 				c.button(if s.indexing then i18n.t("common.refreshing", "Refreshing…") else i18n.t("common.refresh", "Refresh"), "refresh", {size = "sm", icon = "redo", disabled = s.indexing, focused = f == "refresh"})),
 		}),
-		ui.el("div", {class = "tp-sec-t", text = i18n.t("panel.settings.sec_prs", "Pull requests")}),
-		ui.el("div", {class = "tp-card"}, {
-			setting_row("prs", f == "prs", i18n.t("panel.settings.github_prs", "GitHub pull requests"), prs_description(s),
-				c.button(if s.prs_loading then i18n.t("common.refreshing", "Refreshing…") else i18n.t("common.refresh", "Refresh"), "pr-refresh", {size = "sm", icon = "redo", disabled = s.prs_loading, focused = f == "prs"})),
-		}),
-		ui.el("div", {class = "tp-sec-t", text = i18n.t("panel.settings.sec_remote", "Remote hosts")}),
-		remote_view(s),
-		ui.el("div", {class = "tp-sec-t", text = i18n.t("panel.settings.sec_updates", "Plugin updates")}),
-		updates_view(s),
 		ui.el("div", {class = "tp-sec-t", text = i18n.t("panel.settings.sec_global_shortcuts", "Global shortcuts")}),
 		ui.el("div", {class = "tp-card tp-keys"}, global_keys),
 		ui.el("div", {class = "tp-card"}, {
@@ -3476,6 +2711,7 @@ local function dock_view(s: any): any?
 		end
 		table.insert(kids, ui.el("div", {class = "tp-dock-a"}, {
 			c.button(i18n.t("panel.bar.new_chat", "New chat"), "new-chat=" .. fmt.pct(s.sel), {variant = "primary", size = "sm", icon = "pen", title = i18n.t("panel.bar.new_chat_in", "New chat in {target}", { target = project_name(r) }), disabled = s.launch_pending}),
+			c.icon_button("folder", "workspace-layout", "Open .tern/workspace.json", {size = "sm"}),
 			c.button(if mine then i18n.t("common.edit", "Edit") else i18n.t("panel.menu.save_as_project", "Save as project…"), "edit-selected", {size = "sm", icon = if mine then "sliders" else "folder-plus"}),
 			c.icon_button("more", "actions", i18n.t("panel.dock.more_actions_title", "More actions (⇧F10)"), {size = "sm"}),
 		}))
@@ -3506,51 +2742,6 @@ function builders.refresh_picker_locale(s: any, p: any)
 		p.empty = i18n.t("panel.picker.open_chats_empty", "No open chats in this window.")
 		p.items = builders.open_chats_items(data.chats or {})
 		builders.sync_picker_actions(p, {{id = "close", label = i18n.t("common.cancel", "Cancel"), keys = {"esc"}}, {id = "choose", label = i18n.t("panel.picker.focus_chat", "Focus chat"), keys = {"enter"}, primary = true}})
-	elseif kind == "remote-add" then
-		p.title = i18n.t("panel.remote.add_title", "Add remote host")
-		p.noun = i18n.t("panel.remote.host_noun", "hosts")
-		p.placeholder = i18n.t("panel.remote.add_placeholder", "Filter hosts, or type user@host, IP or host:port")
-		p.subtitle = i18n.t("panel.remote.add_subtitle", "Mirrors this host's chat history locally and resumes chats over SSH. Pick a suggestion or type any SSH destination.")
-		for _, it in p.items or {} do
-			if it.typed then
-				it.detail = i18n.t("panel.remote.typed_detail", "Use this SSH host or IP")
-			elseif it.data and it.data.source == "ssh_config" then
-				it.detail = i18n.t("panel.remote.ssh_config_detail", "SSH host from ~/.ssh/config")
-			elseif it.data and it.data.source == "tern_host" then
-				it.detail = i18n.t("panel.remote.tern_host_detail", "Tern remote host")
-			elseif it.data and it.data.source == "tailscale" then
-				local detail = "Tailscale"
-				if it.data.online == true then detail ..= " · " .. i18n.t("panel.remote.tailscale_online", "online") elseif it.data.online == false then detail ..= " · " .. i18n.t("panel.remote.tailscale_offline", "offline") end
-				if type(it.data.ip) == "string" and it.data.ip ~= "" then detail ..= " · " .. it.data.ip end
-				it.detail = detail
-			end
-		end
-		builders.sync_picker_actions(p, {{id = "close", label = i18n.t("common.cancel", "Cancel"), keys = {"esc"}}, {id = "choose", label = i18n.t("panel.remote.add_host_btn", "Add host"), keys = {"enter"}, primary = true}})
-	elseif kind == "remote-folder-host" then
-		local launch = data.launch ~= nil
-		p.title = if launch then i18n.t("panel.remote.folder_host_title_launch", "New chat on a host") else i18n.t("panel.remote.folder_host_title_add", "Add remote folder")
-		p.subtitle = if launch then i18n.t("panel.remote.folder_host_subtitle_launch", "Choose the host this chat runs on.") else i18n.t("panel.remote.folder_host_subtitle_add", "Choose the host this project's remote chats run on.")
-		p.noun = i18n.t("panel.remote.host_noun", "hosts")
-		p.placeholder = i18n.t("panel.remote.filter_hosts", "Filter hosts")
-		p.empty = i18n.t("panel.remote.folder_host_empty", "No remote hosts yet. Choose Add remote host… above, or add one in Settings → Remote hosts.")
-		p.items = builders.remote_folder_host_items(s)
-		builders.sync_picker_actions(p, {{id = "close", label = i18n.t("common.back", "Back"), keys = {"esc"}}, {id = "choose", label = i18n.t("panel.remote.choose_host", "Choose host"), keys = {"enter"}, primary = true}})
-	elseif kind == "remote-folder-path" then
-		local launch = data.launch ~= nil
-		local host = tostring(data.host or "")
-		p.title = if launch then i18n.t("panel.remote.folder_path_title_launch", "New chat on {host}", { host = host }) else i18n.t("panel.remote.folder_path_title_add", "Add remote folder on {host}", { host = host })
-		p.subtitle = i18n.t("panel.remote.folder_path_subtitle", "Pick a folder seen in this host's chats, or type an absolute path.")
-		p.noun = i18n.t("editor.browser_noun", "folders")
-		p.placeholder = i18n.t("panel.remote.folder_path_placeholder", "Type a remote path, like /home/you/app")
-		p.empty = i18n.t("panel.remote.folder_path_empty", "No folders seen on this host yet. Type an absolute path above.")
-		for _, it in p.items or {} do
-			if it.typed then
-				it.detail = i18n.t("panel.remote.folder_on_host", "Remote folder on {host}", { host = host })
-			elseif it.data and type(it.data.chats) == "number" then
-				it.detail = i18n.plural("panel.bar.chat_count", it.data.chats, "{count} chat", "{count} chats")
-			end
-		end
-		builders.sync_picker_actions(p, {{id = "close", label = i18n.t("common.back", "Back"), keys = {"esc"}}, {id = "choose", label = if launch then i18n.t("panel.launch.start_chat", "Start chat") else i18n.t("editor.browser_add", "Add folder"), keys = {"enter"}, primary = true}})
 	elseif kind == "move" then
 		p.title = i18n.t("panel.picker.move_title", "Move to project")
 		p.noun = i18n.t("panel.picker.move_noun", "projects")
@@ -3671,26 +2862,6 @@ function builders.refresh_confirm_locale(s: any, conf: any)
 		local body, btns = builders.delete_confirm_content(s, conf.chat, conf.preview, conf.preview_error)
 		conf.body = body
 		apply_btns(btns)
-	elseif conf.kind == "update" then
-		conf.title = i18n.t("panel.updates.confirm_title", "Install latest official Projects plugin?")
-		conf.body = builders.update_confirm_body(conf.current_version or s.update_snapshot.current_version, conf.version or "")
-		apply_btns({{id = "cancel", label = i18n.t("common.cancel", "Cancel")}, {id = conf.accept, label = i18n.t("panel.updates.install_btn", "Install update"), variant = "primary"}})
-		if conf.error_kind == "available_changed" then
-			conf.error = i18n.t("panel.updates.available_changed", "The available update changed. Cancel and review the latest version before installing.")
-		end
-	elseif conf.kind == "auto-install" then
-		conf.title = i18n.t("panel.updates.auto_confirm_title", "Install updates automatically?")
-		conf.body = builders.auto_install_confirm_body(conf.available_version)
-		apply_btns({{id = "cancel", label = i18n.t("common.cancel", "Cancel")}, {id = conf.accept, label = i18n.t("panel.updates.turn_on", "Turn on"), variant = "primary"}})
-		if conf.error_kind == "requires_auto_checks" then
-			conf.error = i18n.t("panel.updates.requires_auto_checks", "Requires automatic checks.")
-		elseif conf.error_kind == "in_progress" then
-			conf.error = i18n.t("panel.updates.in_progress", "Update check or installation is in progress.")
-		end
-	elseif conf.kind == "remote-forget" then
-		conf.title = i18n.t("panel.remote.forget_title", "Forget remote host “{host}”?", { host = conf.host or "" })
-		conf.body = {c.note(i18n.t("panel.remote.forget_body", "Removes this machine's mirror of the host's chats from the index. Nothing on the remote machine is deleted."))}
-		apply_btns({{id = "cancel", label = i18n.t("common.cancel", "Cancel")}, {id = "forget-remote", label = i18n.t("panel.remote.forget_btn", "Forget"), variant = "danger"}})
 	elseif conf.kind == "launch" and conf.launch_meta then
 		local meta = conf.launch_meta
 		local title, body, btns = builders.launch_confirm_spec(s, meta.plan, meta.harness, meta.api_harness, meta.target)
@@ -3717,7 +2888,7 @@ function builders.refresh_open_overlays(s: any)
 end
 local function confirm_view(s: any): any
 	local conf = s.confirm
-	local busy = s.busy and conf.kind ~= "update" and conf.kind ~= "auto-install"
+	local busy = s.busy
 	local buttons = {}
 	for i, b in conf.buttons do
 		if i == 2 then table.insert(buttons, c.grow()) end
@@ -3863,8 +3034,7 @@ local function apply_shared(s: any, state: any): boolean
 			cancel_flow(s)
 			if s.mode == "workspaces" then workspaces.leave(s) end
 			s.mode = mode; s.page = 0; s.settings_focus = nil
-			if mode == "settings" then watch_shortcuts(s); fetch_remote_status(s) end
-			if mode == "projects" then fetch_prs(s, false) end
+			if mode == "settings" then watch_shortcuts(s) end
 			reload_needed, rebuild_needed = true, true
 		end
 	end
@@ -3908,6 +3078,7 @@ local panel: BlockDef<any> = {
 			return stored_filter() or "folder"
 		end
 		local s: any = {cx = cx, locale = i18n.locale(), mode = args and args[1] or "projects", ctx_cwd = carried_cwd or (args and args[2] or ""), view = "mine", recent_filter = initial_filter(), recent_scope = nil, recent_pending = nil, recent_error = nil, projects = {}, pinned = {}, recent = {}, expanded = {}, more = {}, collapsed = stored_collapsed(), settings = {icon_style = "color"}, query = tf.new(""), query_all = false, scope = "all", sort = "updated", results = {}, total = 0, offset = 0, page = 0, rows = {}, order = {}, gen = 0, tokens = {}, alive = true, busy = false, indexing = false, loaded = false, archived = {}, launch_pending = false, launch_slow = false, launch_wait_seq = 0, live = {}, prs = {}, pr_show = {}, prs_gh = nil, prs_loading = false, prs_token = 0, prs_at = 0, prs_error = nil, remote_status = nil, remote_syncing = false, remote_error = nil, last_resume = nil}
+		if tern.runtime.os == "windows" then s.ctx_cwd = require("../lib/wsl").linux(s.ctx_cwd) end
 		local stored_ok, stored_cols = pcall(tern.kv.get, SIDEBAR_COLS_KEY .. tostring(cx.pane))
 		if stored_ok and type(stored_cols) == "number" and stored_cols > 0 then
 			s.cols = stored_cols
@@ -3938,29 +3109,10 @@ local panel: BlockDef<any> = {
 		end
 		if s.mode == "workspaces" and not s.workspaces.available then s.mode = "projects" end
 		s.shared_json = tern.json.encode(shared_view(s))
-		s.update_snapshot = updates.get()
-		s.update_unsubscribe = updates.subscribe(function()
-			if not live(s) then return end
-			s.update_snapshot = updates.get()
-			local conf, snapshot = s.confirm, s.update_snapshot
-			if conf and conf.kind == "update" and (snapshot.status ~= "available" or snapshot.latest_version ~= conf.version or snapshot.install_blocked) then
-				conf.buttons[2].disabled = true
-				conf.focus = 1
-				conf.error_kind = "available_changed"
-				conf.error = i18n.t("panel.updates.available_changed", "The available update changed. Cancel and review the latest version before installing.")
-			end
-			if conf and conf.kind == "auto-install" and (not snapshot.automatic or update_busy(snapshot)) then
-				conf.buttons[2].disabled = true
-				conf.focus = 1
-				conf.error_kind = if not snapshot.automatic then "requires_auto_checks" else "in_progress"
-				conf.error = if not snapshot.automatic then i18n.t("panel.updates.requires_auto_checks", "Requires automatic checks.") else i18n.t("panel.updates.in_progress", "Update check or installation is in progress.")
-			end
-			s.cx:render()
-		end)
 		rebuild(s)
 		if s.mode == "settings" then watch_shortcuts(s) end
 		-- A panel in a hidden tab only reloads its list; the shown tab's panel (or one synced on
-		-- becoming shown) runs the full refresh, index and remote sync.
+		-- becoming shown) runs the full refresh and local index.
 		if s.passive then reload(s) else refresh(s) end
 		local function tick()
 			tern.timer(120000, function()
@@ -3985,11 +3137,6 @@ local panel: BlockDef<any> = {
 		-- Stop pending backend callbacks from rendering into an unmounted pane
 		-- (rapid open/close or a package reload).
 		s.alive = false
-		if s.update_unsubscribe then
-			local unsubscribe = s.update_unsubscribe
-			s.update_unsubscribe = nil
-			pcall(unsubscribe)
-		end
 		pcall(cancel_flow, s)
 	end,
 	save = function(s)
@@ -4007,17 +3154,12 @@ local panel: BlockDef<any> = {
 		local current_locale = i18n.locale()
 		if s.locale ~= current_locale then
 			s.locale = current_locale
-			s.update_snapshot = updates.get()
 			rebuild(s)
 			builders.refresh_open_overlays(s)
 		end
 		-- `cx.cols` is a placeholder until the pane reports a resize; only trust reported widths.
 		local cols = s.cols or 44
 		local children: {any} = {nav_view(s, cols < 48)}
-		local snapshot = s.update_snapshot
-		if s.mode ~= "settings" and snapshot.status == "available" then
-			table.insert(children, c.banner("update-available", "info", nil, i18n.t("panel.updates.banner_available", "Projects {version} is available.", { version = snapshot.latest_version }), {c.button(i18n.t("common.review", "Review"), "update-review", {size = "xs"})}))
-		end
 		local building = cli.status()
 		if building then
 			table.insert(children, c.banner("building", "info", nil, i18n.t("panel.busy.building_banner", "{status} This runs once after installing or updating and can take a few minutes.", { status = building }), nil, true))
@@ -4053,7 +3195,7 @@ local panel: BlockDef<any> = {
 	end,
 	key = function(s, k, _cx)
 		if k.name == "escape" and s.launch_pending then action(s, "cancel-launch", nil); return true end
-		if s.busy and not (s.confirm and (s.confirm.kind == "update" or s.confirm.kind == "auto-install")) then
+		if s.busy then
 			if k.name == "escape" then
 				-- Once the busy dialog is hidden, Esc closes the drawer that is still on screen.
 				if s.preview and not (s.confirm or s.picker or s.editor or s.menu) then close_preview(s) else hide_busy(s) end
@@ -4219,7 +3361,7 @@ local panel: BlockDef<any> = {
 			elseif string.sub(act, 1, 5) == "open=" then
 				local payload = string.sub(act, 6)
 				local mode, cwd = string.match(payload, "^([^:]+):?(.*)")
-				if mode then s.shared_active = true; s.editor = nil; cancel_flow(s); if cwd ~= "" then s.ctx_cwd = cwd end; change_mode(s, mode) end
+				if mode then s.shared_active = true; s.editor = nil; cancel_flow(s); if cwd ~= "" then s.ctx_cwd = if tern.runtime.os == "windows" then require("../lib/wsl").linux(cwd) else cwd end; change_mode(s, mode) end
 			elseif s.picker and not (s.editor and s.editor.browser) then picker_action(s, act)
 			elseif s.editor then
 				if s.editor.browser then
