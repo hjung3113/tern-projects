@@ -35,7 +35,12 @@ end
 function M.db(): string
 	return config.home .. "/.local/share/tern-projects/index.sqlite"
 end
-function M.argv(exe: string): {string}
+function M.argv(exe: string, conductor: boolean?): {string}
+	if conductor then
+		return {exe, "--distribution", config.distro, "--cd", config.home, "--exec",
+			"/usr/bin/env", "PATH=" .. config.path, "/usr/bin/python3", "-I",
+			config.home .. "/.local/lib/tern-projects/conductor_bridge.py"}
+	end
 	return {exe, "--distribution", config.distro, "--cd", config.home, "--exec",
 		"/usr/bin/env", "TERN_PROJECTS_HOME=" .. config.home, "PATH=" .. config.path,
 		config.home .. "/.local/lib/tern-projects/tern-projects", "--db", M.db()}

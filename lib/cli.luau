@@ -15,11 +15,11 @@ end
 -- or cb(nil, errmsg) on non-zero exit, decode failure, timeout, or a spawn that
 -- never started. Active requests report exactly once; cancelled callers neither
 -- start queued processes nor receive late results.
-local function spawn(args: { string }, timeout_ms: number, stdin: string?, cb: (data: any?, err: string?) -> (), should_start: (() -> boolean)?)
+local function spawn(args: { string }, timeout_ms: number, stdin: string?, cb: (data: any?, err: string?) -> (), should_start: (() -> boolean)?, conductor: boolean?)
 	backend.ensure(function(b, buildErr)
 		if should_start and not should_start() then return end
 		if not b then cb(nil, buildErr); return end
-		local argv = backend.argv(b)
+		local argv = backend.argv(b, conductor)
 		for _, a in args do
 			table.insert(argv, a)
 		end
@@ -55,6 +55,12 @@ local function spawn(args: { string }, timeout_ms: number, stdin: string?, cb: (
 			else finish(nil, i18n.t("cli.start_failed", "Cannot start project backend: {err}", { err = tostring(startErr) })) end
 		end
 	end)
+end
+
+function cli.conductor(payload: any, cb: (any?, string?) -> ())
+	local ok, encoded = pcall(tern.json.encode, payload)
+	if not ok then cb(nil, tostring(encoded)); return end
+	spawn({}, 15000, encoded, cb, nil, true)
 end
 
 function cli.run(args: { string }, timeout_ms: number, cb: (data: any?, err: string?) -> ())

@@ -301,6 +301,7 @@ end)
 if tern.runtime.os == "windows" then
 	local tools = require("./lib/local-tools")
 	tools.start()
+	require("./lib/conductor").start()
 	tern.route.link(function(link: any, cx: any)
 		local cwd = link.url:match("^tern%-projects://layout%?cwd=(.+)$")
 		if not cwd then return nil end

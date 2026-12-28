@@ -508,3 +508,37 @@
 		[data-role="tern-projects.rows"] .sf-item::before { transition: none; }
 	}
 }
+
+[data-surface="plugin.tern-projects.board"] {
+	font-family: var(--sans);
+	font-size: 13px;
+	&.sf-main { min-height: 0; overflow-y: auto; }
+	&.sf-dock { padding: 10px 20px; }
+	.cd-body { display: flex; flex-direction: column; padding: 20px; gap: 12px; }
+	.cd-heading, .cd-row, .cd-summary, .cd-metric {
+		display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+	}
+	.cd-title { font-size: 21px; font-weight: 700; }
+	.cd-strong { font-weight: 600; }
+	.cd-note { color: var(--t3); font-size: 12px; overflow-wrap: anywhere; }
+	.cd-grow { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+	.cd-cell { flex: 0 1 160px; overflow-wrap: anywhere; }
+	.cd-summary { padding: 12px 0; }
+	.cd-metric { flex: 1 1 120px; gap: 9px; }
+	.cd-number { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+	.cd-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px;
+		background: var(--bg-6, light-dark(#f4f5f7, #222329)); }
+	.cd-row { padding: 10px 0 2px; border-top: 1px solid light-dark(#d9dce2,#3e424a); }
+	.cd-clock { font-family: var(--mono); font-size: 12px; color: var(--t3); }
+	.cd-status { min-width: 70px; font-weight: 600; }
+	.cd-running, .cd-working, .cd-active { color: var(--accent); }
+	.cd-approve, .cd-waiting_input, .cd-changes, .cd-lost { color: light-dark(#945301,#f0b651); }
+	.cd-done, .cd-complete { color: light-dark(#007555,#68d6ad); }
+	.cd-btn { padding: 6px 10px; font-size: 12px; border: 1px solid light-dark(#cdd1db,#4d515a);
+		color: inherit; border-radius: 6px; background: transparent; cursor: pointer; }
+	.cd-btn:hover { background: light-dark(#e2e9f5,#353b46); }
+	.cd-primary { background: var(--accent); color: var(--panel); border-color: transparent; }
+	.cd-primary:hover { background: var(--accent); opacity: .85; }
+	.cd-danger, .cd-failed, .cd-blocked { color: light-dark(#b33630,#ff9087); }
+	.cd-report { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+}

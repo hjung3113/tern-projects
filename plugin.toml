@@ -12,3 +12,8 @@ styles = ["styles.css"]
 id = "panel"
 title = "Projects"
 icon = "folder"
+
+[[blocks]]
+id = "board"
+title = "Agent dashboard"
+icon = "activity"

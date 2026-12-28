@@ -2056,11 +2056,12 @@ local function row_action(s: any, act: string, key: string)
 	elseif act == "remove-project…" then confirm_remove(s, p) end
 end
 action = function(s: any, act: string, value: string?)
-	if act == "workspace-layout" then
+	if act == "workspace-layout" or act == "agent-board" then
 		local row = s.sel and s.rows[s.sel]
 		if row and row.kind == "project" then
 			local root = if s.view == "mine" then (row.ref.folders or {})[1] else row.ref.root
-			if root then s.cx:open("tern-projects://layout?cwd=" .. fmt.pct(root)) end
+			if root and act == "agent-board" then s.cx:open("tern-projects://board?open:" .. fmt.pct(root))
+			elseif root then s.cx:open("tern-projects://layout?cwd=" .. fmt.pct(root)) end
 		end
 		return
 	end
@@ -2712,6 +2713,7 @@ local function dock_view(s: any): any?
 		table.insert(kids, ui.el("div", {class = "tp-dock-a"}, {
 			c.button(i18n.t("panel.bar.new_chat", "New chat"), "new-chat=" .. fmt.pct(s.sel), {variant = "primary", size = "sm", icon = "pen", title = i18n.t("panel.bar.new_chat_in", "New chat in {target}", { target = project_name(r) }), disabled = s.launch_pending}),
 			c.icon_button("folder", "workspace-layout", "Open .tern/workspace.json", {size = "sm"}),
+			c.icon_button("activity", "agent-board", "Agent dashboard", {size = "sm"}),
 			c.button(if mine then i18n.t("common.edit", "Edit") else i18n.t("panel.menu.save_as_project", "Save as project…"), "edit-selected", {size = "sm", icon = if mine then "sliders" else "folder-plus"}),
 			c.icon_button("more", "actions", i18n.t("panel.dock.more_actions_title", "More actions (⇧F10)"), {size = "sm"}),
 		}))

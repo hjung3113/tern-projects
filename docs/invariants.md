@@ -73,3 +73,7 @@ No update checks, remote installs or runtime builds. See [offline-wsl](offline-w
 ## Remote chats
 
 Keep remote sync, remote launches, remote mirrors and PR lookups disabled. Fail closed on old remote records. The remote protocol verbs must be rejected by the Rust CLI.
+
+## Conductor
+
+Only local, focused board actions can request a workflow mutation. Confirm before dispatch. Keep task text off the shell command line, restrict worker commands to the configured OMP adapter and pin the approved routes. Protect runs with a single-writer lock, check the revision on every mutation and recheck prior reports before consuming them. Never signal an arbitrary PID from a state file. Keep private engine sources, local routes, reports and model configuration out of the repository.

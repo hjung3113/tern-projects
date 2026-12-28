@@ -16,6 +16,12 @@ bash scripts/install-wsl.sh --check
 
 [설치 조건, 사전 빌드, 교체, 복구 및 검증](docs/offline-wsl.md) · [원본 사용법 참고](README.upstream.md) · [MIT](LICENSE)
 
+## Conductor 현황판
+
+[초기 설정·역할 지정·워크플로우](docs/conductor.md) · [빌드와 통신 검증 결과](docs/validation.md)
+
+`Projects: Agent dashboard`에서 구현 → 사용자 승인 → 병렬 리뷰 → 필요 시 수정 및 재검토를 진행합니다. 상태, 소요 시간, 보고서, 중단·재시도·보관 기능이 있습니다. 로컬 Conductor Engine과 사내 OMP 설정을 별도 사용합니다.
+
 ## 추가 기능
 
 | Tern 명령 팔레트 | 동작 |

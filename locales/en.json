@@ -3,6 +3,9 @@
     "name": "Projects",
     "description": "Curated multi-folder projects, pinned chats and history search across Codex, Claude Code, OMP, Pi, OpenCode, Cursor and Antigravity CLI.",
     "blocks": {
+      "board": {
+        "title": "Agent dashboard"
+      },
       "panel": {
         "title": "Projects"
       }

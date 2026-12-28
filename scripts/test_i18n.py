@@ -14,6 +14,7 @@ REQUIRED_MANIFEST_KEYS = {
     "manifest.name",
     "manifest.description",
     "manifest.blocks.panel.title",
+    "manifest.blocks.board.title",
 }
 
 DYNAMIC_KEY_PREFIXES = (
@@ -213,6 +214,7 @@ tern = {
 
 local modules = {
     resume = {},
+    ["conductor"] = {start = function() end},
     ["local-tools"] = {start = function() end},
     wsl = {linux = function(path) return path end},
     updates = {

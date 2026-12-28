@@ -22,6 +22,9 @@ Prerequisites: Tern, stable Rust, and the check tools listed below. Run commands
 cargo test --frozen --manifest-path indexer/Cargo.toml # Backend unit and integration tests
 cargo clippy --frozen --manifest-path indexer/Cargo.toml --all-targets -- -D clippy::correctness -D clippy::suspicious
 python3 scripts/check-luau.py                          # Requires luau-compile 0.745
+python3 scripts/test_dashboard.py                     # Window and dashboard boundary
+ENGINE_ROOT="$HOME/.agents" python3 scripts/test_conductor.py
+ENGINE_ROOT="$HOME/.agents" LUAU_TESTS=1 unshare -Urn /usr/bin/python3 scripts/test_no_network.py
 python3 scripts/test_offline_wsl.py                   # WSL transport and local installation fixtures
 python3 scripts/test_i18n.py                           # Requires Luau CLI 0.745; catalog parity + locale adaptation
 python3 scripts/test_chat_launch.py                    # Requires Luau CLI 0.745
@@ -46,6 +49,9 @@ tern plugin reload                                   # Reload plugin in running 
 - CI runs on PRs, pushes to `main`, and manual dispatch. Preserve the stable `PR checks` aggregate: failure, cancellation, or skipped dependencies must fail it. Keep fork runs secret-free, permissions read-only, checkout credentials unpersisted, actions commit-pinned, and downloaded tools checksum-verified. See [CONTRIBUTING.md](CONTRIBUTING.md#pull-request-checks) for tool setup and branch protection.
 
 ## Repo layout
+
+The Conductor dashboard lives in `blocks/board.luau` and `lib/conductor.luau`. Keep engine integration in `scripts/conductor_bridge.py`, and user-only routing in WSL. See [the workflow contract](docs/conductor.md).
+
 
 | Area | Responsibility |
 | --- | --- |

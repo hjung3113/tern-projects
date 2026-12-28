@@ -18,6 +18,8 @@ print("Projects offline-wsl protocol 1 OK")'
 }
 case "${1:-}" in
   --check)
+    cmp scripts/conductor_bridge.py "$prefix/conductor_bridge.py"
+    /usr/bin/python3 -I "$prefix/conductor_bridge.py" <<<'{"action":"board"}' >/dev/null
     cmp plugin.toml "$plugins/tern-projects/plugin.toml"
     cmp lib/wsl.luau "$plugins/tern-projects/lib/wsl.luau"
     [[ ! -f "$plugins/tern-projects/.tern-origin.json" ]] || { echo "Unexpected plugin origin" >&2; exit 1; }
@@ -53,10 +55,15 @@ if not all(s.isprintable() for s in [home,*paths]):
 cfg = dict(distro=os.environ['WSL_DISTRO_NAME'], home=home, path=':'.join(paths))
 Path(sys.argv[1]).write_text('--!strict\nreturn {'+', '.join(k+' = '+json.dumps(v,ensure_ascii=False) for k,v in cfg.items())+'}\n')
 PY
+if [[ -e "$prefix/conductor_bridge.py" ]]; then cp "$prefix/conductor_bridge.py" "$stage/bridge"; fi
+install -m 600 scripts/conductor_bridge.py "$prefix/conductor_bridge.py.new"
 if [[ -e "$prefix/tern-projects" ]]; then cp "$prefix/tern-projects" "$stage/backup"; fi
 install -m 700 "$binary" "$prefix/tern-projects.new"
 mv -f "$prefix/tern-projects.new" "$prefix/tern-projects"
+mv -f "$prefix/conductor_bridge.py.new" "$prefix/conductor_bridge.py"
 if ! tern plugin install "${options[@]}" "$(wslpath -w "$stage/tern-projects")"; then
+    if [[ -f "$stage/bridge" ]]; then install -m 600 "$stage/bridge" "$prefix/conductor_bridge.py"
+    else rm -f "$prefix/conductor_bridge.py"; fi
     if [[ -f "$stage/backup" ]]; then install -m 700 "$stage/backup" "$prefix/tern-projects"
     else rm -f "$prefix/tern-projects"; fi
     exit 1

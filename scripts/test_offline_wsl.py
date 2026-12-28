@@ -69,6 +69,8 @@ backend.ensure(function(exe,err)
     local args = backend.argv(exe)
     assert(args[3]==config.distro and args[6]=="--exec" and args[7]=="/usr/bin/env")
     assert(args[#args]=="/home/test/.local/share/tern-projects/index.sqlite")
+    local bridge=backend.argv(exe,true)
+    assert(bridge[#bridge-1]=="-I" and bridge[#bridge]=="/home/test/.local/lib/tern-projects/conductor_bridge.py")
 end)
 tools.start()
 choices={1}
@@ -121,7 +123,7 @@ echo '{"backend":"offline-wsl","protocol":1}'""",
         f.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
         f.chmod(0o700)
     env = dict(os.environ, HOME=tmp, WSL_DISTRO_NAME="Ubuntu-24.04",
-               PATH=f"{tmp}:/usr/bin:/bin:/mnt/c/example", TERN_PROJECTS_BINARY=str(base / "indexer"))
+               PATH=f"{tmp}:/usr/bin:/bin:/mnt/c/example", TERN_PROJECTS_BINARY=os.environ.get("TEST_INDEXER",str(base / "indexer")))
     cmd = ["bash", "scripts/install-wsl.sh"]
     subprocess.run(cmd, env=env, check=True)
     subprocess.run(cmd + ["--check"], env=env, check=True)
