@@ -75,7 +75,7 @@ local function agents(cx: any, cwd: string?): {any}
 	for _, id in cx.hosts:current().panes do ids[id] = true end
 	for _, agent in cx.agents:list() do
 		local path = wsl.linux(agent.cwd)
-		if ids[agent.pane] and agent.state ~= "exited" and (not cwd or path == cwd) then
+		if ids[agent.pane] and path ~= "" and agent.state ~= "exited" and (not cwd or path == cwd) then
 			table.insert(items, {label="#" .. agent.pane .. " · " .. (agent.command or "agent") .. " · " .. agent.state,
 				detail=path, id=agent.pane, pid=agent.pid, file=agent.omp_session_file, command=agent.command})
 		end

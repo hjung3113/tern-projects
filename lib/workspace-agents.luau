@@ -31,10 +31,13 @@ local function acknowledge(marks: any, visible: any, tab: number?): boolean
 end
 function M.snapshot(cx: any): any
 	local marks, visible, rows = results(), panes(cx), {}
+	local host = cx.hosts:current()
+	if host.kind ~= "local" then return {} end
 	local focused = visible[tostring(cx.session:focused())]
 	-- A result can arrive while its tab is already shown, without a new focus event.
 	if acknowledge(marks, visible, if focused then focused.tab else nil) then tern.kv.set(KEY, marks) end
 	for _, agent in cx.agents:list() do
+		if not table.find(host.panes, agent.pane) then continue end
 		local key = tostring(agent.pane)
 		local fallback = i18n.t("agent.fallback", "Agent")
 		local row = {pane = agent.pane, cwd = agent.cwd, state = agent.state, live = agent.state ~= "exited", title = fallback}
@@ -47,7 +50,7 @@ function M.snapshot(cx: any): any
 	-- Tern can retain an exited agent pane after removing it from agents:list().
 	-- Without a recorded finish event its result is unknown, never inferred from old terminal text.
 	for key, pane in visible do
-		if pane.kind == "agent" and not rows[key] and not marks[key] then
+		if table.find(host.panes, pane.pane) and pane.kind == "agent" and not rows[key] and not marks[key] then
 			rows[key] = {pane = pane.pane, cwd = pane.cwd, state = "idle", live = pane.exited == nil, title = pane.title or i18n.t("agent.fallback", "Agent"), tab = pane.tab}
 			known[key] = rows[key]
 		end
@@ -59,14 +62,22 @@ function M.snapshot(cx: any): any
 		end
 	end
 	local list = {}
-	for _, row in rows do table.insert(list, row) end
+	for _, row in rows do
+		if tern.runtime and tern.runtime.os == "windows" then
+			row = table.clone(row)
+			row.cwd = require("./wsl").linux(row.cwd)
+		end
+		table.insert(list, row)
+	end
 	table.sort(list, function(a, b) return a.pane < b.pane end)
 	return list
 end
 local function publish(cx: any)
+	local host = cx.hosts:current()
+	if host.kind ~= "local" then return end
 	local rows = M.snapshot(cx)
 	for _, p in cx.session:panes() do
-		if p.block == "tern-projects.panel" then
+		if p.block == "tern-projects.panel" and table.find(host.panes, p.pane) then
 			local focused = panes(cx)[tostring(cx.session:focused())]
 			local payload = tern.json.encode({agents = rows, visible = focused ~= nil and focused.tab == p.tab})
 			pcall(function() cx.session:event(p.pane, {ev = "action", id = "main", act = "workspace-agents", value = payload}) end)
@@ -124,7 +135,7 @@ function M.start()
 		if not q or not link.pane then return nil end
 		if not cx then return {handled = true} end
 		local origin = panes(cx)[tostring(link.pane)]
-		if not origin or origin.block ~= "tern-projects.panel" or cx.hosts:current().kind ~= "local" then return {handled = true} end
+		if not origin or origin.block ~= "tern-projects.panel" or cx.hosts:current().kind ~= "local" or not table.find(cx.hosts:current().panes, link.pane) then return {handled = true} end
 		if q == "disable=1" then enabled = false; return {handled = true} end
 		local ok, availability = pcall(tern.kv.get, "workspace-availability:v1")
 		if not ok or type(availability) ~= "table" or availability.available ~= true then return {handled = true} end

@@ -1,6 +1,6 @@
 --!strict
 -- Window-only bridge: publishes live Tern agent state (working, waiting, just
--- finished) to every Projects panel in this window. Independent of the
+-- finished) to local Projects panels in this window. Independent of the
 -- Workspaces bridge, which only publishes after OVNFS is detected.
 local open_chats = require("./open-chats")
 local fmt = require("./fmt")
@@ -156,14 +156,17 @@ local function pane_hosts(cx: any): {[number]: any}
 	return out
 end
 
--- The list as one panel gets it. Each window packs its own host tag into a remote pane's id, so ids of
--- one pane differ between windows, but the offset between two panes of one machine does not.
+-- A local panel can only receive local rows, even in a mixed-host window.
 local function encode(cx: any, agents: {any}, panel: number, hosts: {[number]: any}): string
-	local host = hosts[panel]
+	local rows = {}
 	for _, row in agents do
-		row.offset = if host ~= nil and hosts[row.pane] == host then row.pane - panel else nil
+		if hosts[row.pane] == hosts[panel] then
+			local item = table.clone(row)
+			item.offset = row.pane - panel
+			table.insert(rows, item)
+		end
 	end
-	return tern.json.encode({agents = agents, window = window_id(cx), here = host ~= nil and host.kind == "local"})
+	return tern.json.encode({agents = rows, window = window_id(cx), here = true})
 end
 
 local sent: {[number]: {payload: string, at: number}} = {}
@@ -173,6 +176,7 @@ local function publish(cx: any)
 	if #targets == 0 then return end
 	local agents, hosts, now = snapshot(cx), pane_hosts(cx), os.time()
 	for _, pane in targets do
+		if not hosts[pane] or hosts[pane].kind ~= "local" then continue end
 		local payload = encode(cx, agents, pane, hosts)
 		-- Send only changes and the heartbeat; the panel ticks its own elapsed times.
 		local last = sent[pane]
@@ -183,28 +187,18 @@ local function publish(cx: any)
 	end
 end
 
--- The pane a panel link names, as this window knows it. Another window attached to the panel's host may
--- have listed the row, so its pane id is meaningless here. On the panel's machine the offset from the
--- panel finds the pane; elsewhere, look for the chat's folder on the other machines, then its title.
+-- A local panel in another window identifies peers by their offset.
 local function linked_pane(cx: any, link: any, route: string): number?
 	local query = string.match(link.url, "^tern%-projects://" .. route .. "%?(.*)$")
 	if query == nil then return nil end
 	local fields: {[string]: string} = {}
 	for name, value in string.gmatch(query, "([a-z]+)=([^&]*)") do fields[name] = fmt.unpct(value) end
-	if fields.window == nil or fields.window == window_id(cx) then return tonumber(fields.pane) end
+	local same = fields.window == nil or fields.window == window_id(cx)
 	local offset = tonumber(fields.offset)
-	if offset then return link.pane + offset end
+	local target = if same then tonumber(fields.pane) elseif offset then link.pane + offset else nil
 	local hosts = pane_hosts(cx)
-	local titled: {number} = {}
-	for _, chat in open_chats.list(cx) do
-		if chat.cwd == fields.cwd and chat.title == fields.title and hosts[chat.pane] ~= hosts[link.pane] then
-			table.insert(titled, chat.pane)
-		end
-	end
-	-- Match on the title too: one chat in the folder on another machine may be a different chat (closed
-	-- since, or on a machine this window does not have attached), and focusing the wrong one is worse
-	-- than missing the click.
-	return if #titled == 1 then titled[1] else nil
+	if not target or not hosts[target] or hosts[target].kind ~= "local" then return nil end
+	return target
 end
 
 -- Seeing a pane's tab acknowledges its finished mark.
@@ -301,11 +295,13 @@ function M.start()
 	-- A panel that just opened asks for the current state; a click on a live
 	-- agent asks to focus its pane.
 	tern.route.link(function(link: any, cx: any)
-		if not link.pane then return nil end
+		if not cx or not link.pane then return nil end
 		local origin = panes(cx)[tostring(link.pane)]
 		if not origin or origin.block ~= KIND then return nil end
+		local hosts = pane_hosts(cx)
+		if not hosts[link.pane] or hosts[link.pane].kind ~= "local" then return nil end
 		if string.match(link.url, "^tern%-projects://live%?") then
-			cx.session:event(link.pane, {ev = "action", id = "main", act = "live-agents", value = encode(cx, snapshot(cx), link.pane, pane_hosts(cx))})
+			cx.session:event(link.pane, {ev = "action", id = "main", act = "live-agents", value = encode(cx, snapshot(cx), link.pane, hosts)})
 			return {handled = true}
 		end
 		if string.match(link.url, "^tern%-projects://unread%?") then

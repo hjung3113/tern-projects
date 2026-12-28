@@ -9,10 +9,19 @@ plugins="$(tern plugin dir | tr -d '\r')"
 plugins="$(wslpath -u "$plugins")"
 prefix="$HOME/.local/lib/tern-projects"
 data="$HOME/.local/share/tern-projects"
+check_protocol() {
+    "$1" --db "$data/index.sqlite" library <<<'{"op":"local-tools","action":"check"}' |
+        python3 -I -c 'import json,sys
+if json.load(sys.stdin) != {"backend":"offline-wsl","protocol":1}:
+    raise SystemExit("Unexpected Projects backend")
+print("Projects offline-wsl protocol 1 OK")'
+}
 case "${1:-}" in
   --check)
     cmp plugin.toml "$plugins/tern-projects/plugin.toml"
-    "$prefix/tern-projects" --db "$data/index.sqlite" library <<<'{"op":"local-tools","action":"check"}'
+    cmp lib/wsl.luau "$plugins/tern-projects/lib/wsl.luau"
+    [[ ! -f "$plugins/tern-projects/.tern-origin.json" ]] || { echo "Unexpected plugin origin" >&2; exit 1; }
+    check_protocol "$prefix/tern-projects"
     exit ;;
   --replace) options=(--force) ;;
   "") options=()
@@ -29,7 +38,7 @@ if [[ -z "${TERN_PROJECTS_BINARY:-}" ]]; then
 fi
 [[ -x "$binary" ]] || { echo "Missing prebuilt WSL indexer" >&2; exit 1; }
 mkdir -p "$prefix" "$data"
-"$binary" --db "$data/index.sqlite" library <<<'{"op":"local-tools","action":"check"}'
+check_protocol "$binary"
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/tern-projects"

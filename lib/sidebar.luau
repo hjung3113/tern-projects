@@ -189,7 +189,7 @@ end
 
 local function host_is_local(cx: any): boolean
 	local host = current_host(cx)
-	return host == nil or host.kind == nil or host.kind == "local"
+	return host ~= nil and host.kind == "local"
 end
 
 local function host_label(cx: any): string

@@ -8,17 +8,20 @@ end
 function M.linux(cwd: any): string
 	if type(cwd) ~= "string" or cwd:find("[%c]") then return "" end
 	local p = cwd:gsub("\\", "/")
-	local host, distro, rest = p:match("^//([^/]+)/([^/]+)(/.*)$")
+	if p:sub(1,8):lower() == "//?/unc/" then p = "//" .. p:sub(9)
+	elseif p:match("^//%?/%a:/") then p = p:sub(5) end
+	local host, distro, rest = p:match("^//([^/]+)/([^/]+)(.*)$")
 	if host then
-		if (host:lower() == "wsl.localhost" or host:lower() == "wsl$") and distro:lower() == config.distro:lower() then
-			return rest
-		end
-		return ""
+		if (host:lower() ~= "wsl.localhost" and host:lower() ~= "wsl$") or distro:lower() ~= config.distro:lower() then return "" end
+		p = if rest == "" then "/" else rest
 	end
 	local drive, tail = p:match("^(%a):(/.*)$")
-	if drive then return "/mnt/" .. drive:lower() .. tail end
-	if p == "/" or p:match("^/[^/]") then return p end
-	return ""
+	if drive then p = "/mnt/" .. drive:lower() .. tail end
+	if p:sub(1,1) ~= "/" or p:sub(1,2) == "//" then return "" end
+	for part in p:gmatch("[^/]+") do
+		if part == "." or part == ".." then return "" end
+	end
+	return p
 end
 function M.windows(p: string): string
 	if not M.ready() or p:sub(1,1) ~= "/" or p:sub(1,2) == "//" or p:find("[\\%c:]") then return "" end

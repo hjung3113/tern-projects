@@ -45,7 +45,7 @@ local pane = {pane = 1, kind = "agent", cwd = "/mount/test", title = "mock", exi
 local active, focused = {}, 2
 local pane_present = true
 local cx = {
-    hosts = {current = function() return {kind = "local"} end},
+    hosts = {current = function() return {kind = "local",panes={1,2,3,4}} end},
     agents = {list = function() return active end},
     session = {
         panes = function()

@@ -108,9 +108,12 @@ list()
 local published = events[#events].value
 check(type(published.window) == "string" and published.here == true, "A list names its window and that the panel is on this machine")
 table.insert(visible, {pane = 77, block = "tern-projects.panel", tab = 3})
+local previous = #events
 route({pane = 77, url = "tern-projects://live?"}, cx)
-check(events[#events].value.here == false, "A panel on an attached host is not on this machine")
-check(events[#events].value.agents[1].offset == nil, "A chat on another machine than the panel has no offset")
+check(#events == previous, "A remote Projects panel must not receive live agents")
+table.insert(chats, {pane=77, tab=3, state="idle", title="Remote", cwd="/other"})
+check(#list()==2, "Local panels exclude rows from other hosts")
+table.remove(chats)
 local function focus(panel, window, pane, title, offset)
     focused = nil
     route({pane = panel, url = "tern-projects://focus?pane=" .. pane .. "&window=" .. window .. "&cwd=" .. fmt.pct("/work") .. "&title=" .. fmt.pct(title) .. (if offset then "&offset=" .. offset else "")}, cx)
@@ -118,7 +121,7 @@ local function focus(panel, window, pane, title, offset)
 end
 check(focus(42, published.window, 10, "Renamed since") == 10, "This window's own row focuses its pane id")
 check(focus(42, "elsewhere", 9, "Renamed since", 10 - 42) == 10, "Another window's row on the panel's machine focuses by offset, whatever its title is now")
-check(focus(77, "elsewhere", 9, "Running chat") == 10, "Another window's row on another machine focuses the titled chat, not the pane its id collides with")
+check(focus(77, "elsewhere", 9, "Running chat") == nil, "A remote panel cannot focus local chats")
 check(focus(77, "elsewhere", 9, "Renamed since") == nil, "Several chats in the folder and no matching title focus nothing")
 check(focus(42, "elsewhere", 9, "Running chat") == nil, "A chat in the same folder on the panel's machine is not mistaken for one elsewhere")
 local other = table.remove(chats, 1)
@@ -155,7 +158,7 @@ table.insert(visible, {pane = 77, block = "tern-projects.panel", tab = 3})
 cx.window_key = function() return "" end
 local before_reload = published.window
 load("live-agents").start()
-route({pane = 77, url = "tern-projects://live?"}, cx)
+route({pane = 42, url = "tern-projects://live?"}, cx)
 check(events[#events].value.window == before_reload, "A window reload keeps its published id")
 print("Open chats unread: " .. tostring(checks) .. " assertions passed (no model or network)")
 '''

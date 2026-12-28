@@ -304,6 +304,7 @@ if tern.runtime.os == "windows" then
 	tern.route.link(function(link: any, cx: any)
 		local cwd = link.url:match("^tern%-projects://layout%?cwd=(.+)$")
 		if not cwd then return nil end
+		if not cx or not link.pane then return {handled=true} end
 		local pane = find_pane(cx, link.pane)
 		if pane and pane.block == KIND and cx.session:focused() == pane.pane then
 			tools.layout(cx, unpct(cwd))

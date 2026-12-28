@@ -137,7 +137,7 @@ function M.init(s: any, live: (any) -> boolean, launch: (any, string, boolean?) 
 	local ok, cached = pcall(tern.kv.get, AVAILABILITY_KEY)
 	local available = false
 	if ok and type(cached) == "table" and cached.available == true and cached.environment == search_environment() and type(cached.path) == "string" then
-		local exists, present = pcall(tern.fs.exists, cached.path)
+		local exists, present = pcall(tern.fs.exists, if tern.runtime and tern.runtime.os == "windows" then require("./wsl").windows(cached.path) else cached.path)
 		available = exists and present == true
 	end
 	s.workspaces = {available = available, on_missing = on_missing, detection = 0, state = "loading", membership = "loading", library_seq = 0, projects = {}, roots = {}, checkouts = {}, cache = {}, agents = {}, locations = {}, order = {}, rows = {}, seq = 0, flow = 0, live = live, launch = launch, add_project = add_project, active = false, busy = false}

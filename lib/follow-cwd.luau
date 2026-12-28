@@ -10,7 +10,9 @@ local loaded = false
 local function shell(p: any): boolean
 	return p ~= nil and p.tab ~= nil and (p.kind == "terminal" or p.kind == "agent")
 end
-local function send(cx: any, panel: number, cwd: any)
+local function send(cx: any, panel: number, cwd: any, from: number)
+	local host = cx.hosts:current()
+	if host.kind ~= "local" or not table.find(host.panes, panel) or not table.find(host.panes, from) then return end
 	if type(cwd) == "string" and cwd ~= "" then
 		pcall(function() cx.session:event(panel, {ev = "action", id = "main", act = "follow-cwd", value = cwd}) end)
 	end
@@ -49,7 +51,7 @@ function M.start()
 		last[focused.tab] = focused.pane
 		-- Sent even when unchanged: the panel may have been retargeted from another pane meanwhile.
 		for _, p in panes do
-			if p.block == KIND and p.tab == focused.tab then send(cx, p.pane, focused.cwd) end
+			if p.block == KIND and p.tab == focused.tab then send(cx, p.pane, focused.cwd, focused.pane) end
 		end
 	end)
 	tern.on("cwd", function(ev: any, cx: any)
@@ -58,7 +60,7 @@ function M.start()
 		for _, p in panes do
 			if p.block == KIND then
 				local from = source(cx, panes, p)
-				if from and from.pane == ev.pane then send(cx, p.pane, ev.path) end
+				if from and from.pane == ev.pane then send(cx, p.pane, ev.path, from.pane) end
 			end
 		end
 	end)
@@ -69,7 +71,7 @@ function M.start()
 		for _, p in panes do
 			if p.pane == link.pane and p.block == KIND then
 				local from = source(cx, panes, p)
-				if from then send(cx, p.pane, from.cwd) end
+				if from then send(cx, p.pane, from.cwd, from.pane) end
 			end
 		end
 		return {handled = true}

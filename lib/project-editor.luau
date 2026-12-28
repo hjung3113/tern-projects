@@ -42,7 +42,7 @@ function editor.new(project: any?): any
 	for _, path in p.folders or {} do
 		table.insert(folders, path)
 		if not remote_parts(path) then
-			local ok, exists = pcall(tern.fs.exists, path)
+			local ok, exists = pcall(tern.fs.exists, if tern.runtime and tern.runtime.os == "windows" then require("./wsl").windows(path) else path)
 			if ok and not exists then missing[path] = true end
 		end
 	end

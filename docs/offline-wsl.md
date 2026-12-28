@@ -17,7 +17,15 @@ bash scripts/install-wsl.sh
 bash scripts/install-wsl.sh --check
 ```
 
-같은 커밋과 호환되는 WSL 아키텍처로 빌드해 검증한 바이너리가 있으면 빌드 단계 없이 설치할 수 있습니다.
+의존성 캐시가 없는 사내 PC에는 미리 빌드한 바이너리를 권장합니다. 승인된 빌드 환경에서 같은 커밋과 동일한 WSL 아키텍처를 사용하세요. 아래 명령은 빌드 환경의 Cargo 캐시 또는 사내 미러 설정을 사용합니다. 기본 Cargo 설정으로 실행하면 외부 레지스트리에 연결할 수 있으므로 망 분리 PC에서는 실행하지 마세요.
+
+```bash
+cargo test --locked --manifest-path indexer/Cargo.toml
+cargo build --release --locked --manifest-path indexer/Cargo.toml
+sha256sum indexer/target/release/tern-projects
+```
+
+배포 PC에서 승인받은 바이너리의 해시를 대조한 뒤 빌드 단계 없이 설치할 수 있습니다.
 
 ```bash
 TERN_PROJECTS_BINARY=/path/to/tern-projects bash scripts/install-wsl.sh

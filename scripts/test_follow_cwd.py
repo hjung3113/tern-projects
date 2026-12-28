@@ -36,7 +36,11 @@ local panes = {
     {pane = 3, kind = "terminal", tab = 2, cwd = "/c"},
 }
 local sent, focused = {}, 0
-local cx = {session = {
+local cx = {hosts={current=function()
+    local ids={}
+    for _,p in panes do table.insert(ids,p.pane) end
+    return {kind="local",panes=ids}
+end}, session = {
     panes = function() return panes end,
     focused = function() return focused end,
     event = function(_, pane, ev) table.insert(sent, {pane = pane, act = ev.act, value = ev.value}) end,

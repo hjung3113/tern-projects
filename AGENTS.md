@@ -22,6 +22,7 @@ Prerequisites: Tern, stable Rust, and the check tools listed below. Run commands
 cargo test --frozen --manifest-path indexer/Cargo.toml # Backend unit and integration tests
 cargo clippy --frozen --manifest-path indexer/Cargo.toml --all-targets -- -D clippy::correctness -D clippy::suspicious
 python3 scripts/check-luau.py                          # Requires luau-compile 0.745
+python3 scripts/test_offline_wsl.py                   # WSL transport and local installation fixtures
 python3 scripts/test_i18n.py                           # Requires Luau CLI 0.745; catalog parity + locale adaptation
 python3 scripts/test_chat_launch.py                    # Requires Luau CLI 0.745
 python3 scripts/test_recents.py                        # Requires Luau CLI 0.745; Recents scope and indexed chat unread actions
